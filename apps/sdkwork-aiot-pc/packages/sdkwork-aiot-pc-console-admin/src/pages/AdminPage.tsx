@@ -95,11 +95,11 @@ export function SdkworkAdminPage({
 
           <div className="mt-8 grid gap-4 md:grid-cols-4">
             <div className="rounded-[1.4rem] bg-white/8 p-5">
-              <div className="text-sm text-white/65">受管设备</div>
+              <div className="text-sm text-white/65">已加载设备</div>
               <div className="mt-3 text-3xl font-semibold tracking-tight">{state.devices.length}</div>
             </div>
             <div className="rounded-[1.4rem] bg-white/8 p-5">
-              <div className="text-sm text-white/65">在线设备</div>
+              <div className="text-sm text-white/65">已加载在线设备</div>
               <div className="mt-3 text-3xl font-semibold tracking-tight">{healthyCount}</div>
             </div>
             <div className="rounded-[1.4rem] bg-white/8 p-5">
@@ -213,6 +213,17 @@ export function SdkworkAdminPage({
                 </p>
               ) : null}
             </div>
+            {state.hasMoreDevices ? (
+              <Button
+                className="mt-3 w-full"
+                disabled={state.isLoadingDevices}
+                onClick={() => void controller.loadMoreDevices()}
+                type="button"
+                variant="outline"
+              >
+                {state.isLoadingDevices ? "加载设备中…" : "加载更多设备"}
+              </Button>
+            ) : null}
           </div>
 
           <div className="space-y-4">
@@ -277,6 +288,7 @@ export function SdkworkAdminPage({
                 disabled={state.isSaving}
                 draftErrors={state.draftErrors}
                 draftOverrides={state.draftOverrides}
+                hasMoreHistory={state.hasMoreHistory}
                 history={state.history}
                 isLoadingHistory={state.isLoadingHistory}
                 isSaving={state.isSaving}
@@ -284,6 +296,7 @@ export function SdkworkAdminPage({
                 notice={state.notice}
                 onClear={(settingKey) => controller.clearOverride(settingKey)}
                 onDiscard={() => controller.discardDraft()}
+                onLoadMoreHistory={() => controller.loadMoreSettingsHistory()}
                 onReset={() => controller.resetToDefaults()}
                 onRollback={(revision) => void controller.rollbackSettings(revision)}
                 onSave={() => controller.save()}

@@ -31,7 +31,7 @@ pub const MAX_DEVICE_TWIN_PROPERTIES: i64 = 500;
 
 type TwinPropertyState = (i64, Option<String>, i64, Option<String>, i64);
 
-enum SqliteRepoTxError {
+pub(crate) enum SqliteRepoTxError {
     Device(AiotDeviceRepositoryError),
     Command(AiotCommandRepositoryError),
     Delivery(AiotCommandDeliveryRepositoryError),
@@ -291,6 +291,46 @@ impl SqlxDeviceRepository {
                 Ok(command)
             })
             .map_err(map_command_sql_error)
+    }
+}
+
+impl SqlxDeviceRepository {
+    pub fn delete_device_with_entities(
+        &self,
+        association: &AiotStorageAssociation,
+        device_id: &str,
+        entity_deletions: &[crate::PersistedEntityDeletion],
+    ) -> Result<(), AiotDeviceRepositoryError> {
+        let batch = self
+            .planner
+            .plan_delete_device(association, device_id)
+            .map_err(|_| AiotDeviceRepositoryError::PersistenceFailure)?;
+        let association = association.clone();
+        let entity_deletions = entity_deletions.to_vec();
+        let now = default_timestamp().to_string();
+        self.db
+            .with_device_transaction(move |mut tx, dialect| {
+                Box::pin(async move {
+                    for statement in batch.statements {
+                        let affected = tx.execute_plan(&statement).await?;
+                        if statement.statement_kind == "device_delete" && affected != 1 {
+                            return Err(SqliteRepoTxError::Device(
+                                AiotDeviceRepositoryError::NotFound,
+                            ));
+                        }
+                    }
+                    crate::persisted_entity::delete_entities_in_transaction(
+                        &mut tx,
+                        dialect,
+                        &association,
+                        &entity_deletions,
+                        &now,
+                    )
+                    .await?;
+                    Ok::<(), SqliteRepoTxError>(())
+                })
+            })
+            .map_err(SqliteRepoTxError::into_device)
     }
 }
 
@@ -1125,90 +1165,69 @@ impl AiotCommandRepository for SqlxDeviceRepository {
         self.db
             .with_device_transaction(|mut tx, dialect| {
                 Box::pin(async move {
-                    let select_sql = adapt_sqlite_placeholders(
+                    let now = default_timestamp().to_string();
+                    let command_sql = adapt_placeholders_with_casts(
                         dialect,
-                        "SELECT id, status FROM iot_command WHERE tenant_id = ?1 AND organization_id = ?2 AND device_id = ?3 AND command_id = ?4 LIMIT 1",
+                        "UPDATE iot_command
+                         SET status = ?1, updated_at = ?2
+                         WHERE tenant_id = ?3 AND organization_id = ?4 AND device_id = ?5
+                           AND command_id = ?6 AND status IN (?7, ?8)",
+                        &[(2, SqlCast::Timestamp)],
+                    );
+                    let delivery_sql = adapt_placeholders_with_casts(
+                        dialect,
+                        "UPDATE iot_command_delivery
+                         SET delivery_state = 'cancelled', updated_at = ?1
+                         WHERE tenant_id = ?2 AND organization_id = ?3 AND command_id = ?4
+                           AND delivery_state = 'pending'",
+                        &[(1, SqlCast::Timestamp)],
                     );
                     match &mut tx {
                         DeviceDbTransaction::Sqlite(connection) => {
-                            let existing = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
+                            sqlx::query(sqlx::AssertSqlSafe(command_sql.as_str()))
+                                .bind(command_status_code("cancelled"))
+                                .bind(&now)
                                 .bind(association.tenant_id)
                                 .bind(association.organization_id)
                                 .bind(&scoped_device_id)
                                 .bind(&scoped_command_id)
-                                .fetch_optional(&mut **connection)
+                                .bind(command_status_code("accepted"))
+                                .bind(command_status_code("dispatched"))
+                                .execute(&mut **connection)
                                 .await?;
-                            if let Some(row) = existing {
-                                let id: i64 = row.try_get("id").map_err(|_| {
-                                    SqliteRepoTxError::Command(
-                                        AiotCommandRepositoryError::PersistenceFailure,
-                                    )
-                                })?;
-                                let current_status_code: i64 = row.try_get("status").map_err(
-                                    |_| {
-                                        SqliteRepoTxError::Command(
-                                            AiotCommandRepositoryError::PersistenceFailure,
-                                        )
-                                    },
-                                )?;
-                                if current_status_code != command_status_code("cancelled") {
-                                    let now = default_timestamp().to_string();
-                                    let update_sql = adapt_placeholders_with_casts(
-                                        dialect,
-                                        "UPDATE iot_command SET status = ?1, updated_at = ?2 WHERE id = ?3",
-                                        &[(2, SqlCast::Timestamp)],
-                                    );
-                                    sqlx::query(sqlx::AssertSqlSafe(update_sql.as_str()))
-                                        .bind(command_status_code("cancelled"))
-                                        .bind(&now)
-                                        .bind(id)
-                                        .execute(&mut **connection)
-                                        .await?;
-                                }
-                            }
+                            sqlx::query(sqlx::AssertSqlSafe(delivery_sql.as_str()))
+                                .bind(&now)
+                                .bind(association.tenant_id)
+                                .bind(association.organization_id)
+                                .bind(&scoped_command_id)
+                                .execute(&mut **connection)
+                                .await?;
                         }
                         DeviceDbTransaction::Postgres(connection) => {
-                            let existing = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
+                            sqlx::query(sqlx::AssertSqlSafe(command_sql.as_str()))
+                                .bind(command_status_code("cancelled"))
+                                .bind(&now)
                                 .bind(association.tenant_id)
                                 .bind(association.organization_id)
                                 .bind(&scoped_device_id)
                                 .bind(&scoped_command_id)
-                                .fetch_optional(&mut **connection)
+                                .bind(command_status_code("accepted"))
+                                .bind(command_status_code("dispatched"))
+                                .execute(&mut **connection)
                                 .await?;
-                            if let Some(row) = existing {
-                                let id: i64 = row.try_get("id").map_err(|_| {
-                                    SqliteRepoTxError::Command(
-                                        AiotCommandRepositoryError::PersistenceFailure,
-                                    )
-                                })?;
-                                let current_status_code: i64 = row.try_get("status").map_err(
-                                    |_| {
-                                        SqliteRepoTxError::Command(
-                                            AiotCommandRepositoryError::PersistenceFailure,
-                                        )
-                                    },
-                                )?;
-                                if current_status_code != command_status_code("cancelled") {
-                                    let now = default_timestamp().to_string();
-                                    let update_sql = adapt_placeholders_with_casts(
-                                        dialect,
-                                        "UPDATE iot_command SET status = ?1, updated_at = ?2 WHERE id = ?3",
-                                        &[(2, SqlCast::Timestamp)],
-                                    );
-                                    sqlx::query(sqlx::AssertSqlSafe(update_sql.as_str()))
-                                        .bind(command_status_code("cancelled"))
-                                        .bind(&now)
-                                        .bind(id)
-                                        .execute(&mut **connection)
-                                        .await?;
-                                }
-                            }
+                            sqlx::query(sqlx::AssertSqlSafe(delivery_sql.as_str()))
+                                .bind(&now)
+                                .bind(association.tenant_id)
+                                .bind(association.organization_id)
+                                .bind(&scoped_command_id)
+                                .execute(&mut **connection)
+                                .await?;
                         }
                     }
                     Ok(())
                 })
             })
-        .map_err(SqliteRepoTxError::into_command)?;
+            .map_err(SqliteRepoTxError::into_command)?;
 
         self.get_command_by_id(&association, &device_id, &command_id)
     }
@@ -1301,8 +1320,9 @@ impl AiotCommandDeliveryRepository for SqlxDeviceRepository {
                        AND c.device_id = ?3
                        AND d.delivery_state = 'pending'
                        AND d.status = 1
+                       AND c.status = ?4
                      ORDER BY d.id ASC
-                     LIMIT ?4",
+                     LIMIT ?5",
                 );
                 match pool.engine() {
                     DeviceDatabaseEngine::Sqlite => {
@@ -1310,6 +1330,7 @@ impl AiotCommandDeliveryRepository for SqlxDeviceRepository {
                             .bind(association.tenant_id)
                             .bind(association.organization_id)
                             .bind(&device_id)
+                            .bind(command_status_code("accepted"))
                             .bind(limit)
                             .fetch_all(pool.sqlite_pool().expect("sqlite pool"))
                             .await?;
@@ -1325,6 +1346,7 @@ impl AiotCommandDeliveryRepository for SqlxDeviceRepository {
                             .bind(association.tenant_id)
                             .bind(association.organization_id)
                             .bind(&device_id)
+                            .bind(command_status_code("accepted"))
                             .bind(limit)
                             .fetch_all(pool.postgres_pool().expect("postgres pool"))
                             .await?;
@@ -1345,48 +1367,399 @@ impl AiotCommandDeliveryRepository for SqlxDeviceRepository {
         association: &AiotStorageAssociation,
         command_id: &str,
     ) -> Result<(), AiotCommandDeliveryRepositoryError> {
+        self.transition_delivery(association, command_id, "delivered", "dispatched")
+    }
+
+    fn mark_failed(
+        &self,
+        association: &AiotStorageAssociation,
+        command_id: &str,
+    ) -> Result<(), AiotCommandDeliveryRepositoryError> {
+        self.transition_delivery(association, command_id, "failed", "failed")
+    }
+}
+
+impl SqlxDeviceRepository {
+    fn transition_delivery(
+        &self,
+        association: &AiotStorageAssociation,
+        command_id: &str,
+        delivery_state: &str,
+        command_status: &str,
+    ) -> Result<(), AiotCommandDeliveryRepositoryError> {
         let association = association.clone();
         let command_id = command_id.to_string();
+        let delivery_state = delivery_state.to_string();
+        let command_status = command_status.to_string();
         let now = default_timestamp().to_string();
         let updated = self
             .db
-            .run_owned(|pool| async move {
-                let sql = pool.adapt_sql_with_casts(
-                    "UPDATE iot_command_delivery
-                     SET delivery_state = 'delivered', updated_at = ?1
-                     WHERE tenant_id = ?2 AND organization_id = ?3 AND command_id = ?4 AND status = 1",
-                    &[(1, SqlCast::Timestamp)],
-                );
-                let rows = match pool.engine() {
-                    DeviceDatabaseEngine::Sqlite => {
-                        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                            .bind(&now)
-                            .bind(association.tenant_id)
-                            .bind(association.organization_id)
-                            .bind(&command_id)
-                            .execute(pool.sqlite_pool().expect("sqlite pool"))
-                            .await?
-                            .rows_affected()
+            .with_device_transaction(|mut tx, dialect| {
+                let association = association.clone();
+                let command_id = command_id.clone();
+                let delivery_state = delivery_state.clone();
+                let command_status = command_status.clone();
+                let now = now.clone();
+                Box::pin(async move {
+                    let command_sql = adapt_placeholders_with_casts(
+                        dialect,
+                        "UPDATE iot_command SET status = ?1, updated_at = ?2
+                         WHERE tenant_id = ?3 AND organization_id = ?4 AND command_id = ?5
+                           AND status = ?6",
+                        &[(2, SqlCast::Timestamp)],
+                    );
+                    let delivery_sql = adapt_placeholders_with_casts(
+                        dialect,
+                        "UPDATE iot_command_delivery
+                         SET delivery_state = ?1, updated_at = ?2
+                         WHERE tenant_id = ?3 AND organization_id = ?4 AND command_id = ?5
+                           AND delivery_state = 'pending' AND status = 1",
+                        &[(2, SqlCast::Timestamp)],
+                    );
+                    let command_changed = match &mut tx {
+                        DeviceDbTransaction::Sqlite(connection) => {
+                            sqlx::query(sqlx::AssertSqlSafe(command_sql.as_str()))
+                                .bind(command_status_code(&command_status))
+                                .bind(&now)
+                                .bind(association.tenant_id)
+                                .bind(association.organization_id)
+                                .bind(&command_id)
+                                .bind(command_status_code("accepted"))
+                                .execute(&mut **connection)
+                                .await?
+                                .rows_affected()
+                        }
+                        DeviceDbTransaction::Postgres(connection) => {
+                            sqlx::query(sqlx::AssertSqlSafe(command_sql.as_str()))
+                                .bind(command_status_code(&command_status))
+                                .bind(&now)
+                                .bind(association.tenant_id)
+                                .bind(association.organization_id)
+                                .bind(&command_id)
+                                .bind(command_status_code("accepted"))
+                                .execute(&mut **connection)
+                                .await?
+                                .rows_affected()
+                        }
+                    };
+                    if command_changed == 0 {
+                        return Ok(0_u64);
                     }
-                    DeviceDatabaseEngine::Postgres => {
-                        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                            .bind(&now)
-                            .bind(association.tenant_id)
-                            .bind(association.organization_id)
-                            .bind(&command_id)
-                            .execute(pool.postgres_pool().expect("postgres pool"))
-                            .await?
-                            .rows_affected()
+                    let delivery_changed = match &mut tx {
+                        DeviceDbTransaction::Sqlite(connection) => {
+                            sqlx::query(sqlx::AssertSqlSafe(delivery_sql.as_str()))
+                                .bind(&delivery_state)
+                                .bind(&now)
+                                .bind(association.tenant_id)
+                                .bind(association.organization_id)
+                                .bind(&command_id)
+                                .execute(&mut **connection)
+                                .await?
+                                .rows_affected()
+                        }
+                        DeviceDbTransaction::Postgres(connection) => {
+                            sqlx::query(sqlx::AssertSqlSafe(delivery_sql.as_str()))
+                                .bind(&delivery_state)
+                                .bind(&now)
+                                .bind(association.tenant_id)
+                                .bind(association.organization_id)
+                                .bind(&command_id)
+                                .execute(&mut **connection)
+                                .await?
+                                .rows_affected()
+                        }
+                    };
+                    if delivery_changed == 0 {
+                        return Err(sqlx::Error::RowNotFound);
                     }
-                };
-                Ok(rows)
+                    Ok(delivery_changed)
+                })
             })
-            .map_err(map_delivery_sql_error)?;
+            .map_err(|_: sqlx::Error| AiotCommandDeliveryRepositoryError::PersistenceFailure)?;
         if updated == 0 {
             return Err(AiotCommandDeliveryRepositoryError::CommandNotFound);
         }
         Ok(())
     }
+}
+
+pub(crate) async fn upsert_twin_property_in_transaction(
+    tx: &mut DeviceDbTransaction<'_>,
+    dialect: SqlDialect,
+    command: AiotTwinPropertyUpsertCommand,
+) -> Result<(), SqliteRepoTxError> {
+    let updated_at = command
+        .desired_updated_at
+        .clone()
+        .or(command.reported_updated_at.clone())
+        .unwrap_or_else(|| default_timestamp().to_string());
+    let desired_updated_at = command
+        .desired_updated_at
+        .clone()
+        .unwrap_or_else(|| default_timestamp().to_string());
+    let reported_updated_at = command
+        .reported_updated_at
+        .clone()
+        .unwrap_or_else(|| default_timestamp().to_string());
+
+    ensure_twin_root_row(
+        tx,
+        dialect,
+        &command.association,
+        &command.device_id,
+        &updated_at,
+    )
+    .await
+    .map_err(|_| SqliteRepoTxError::Twin(AiotDeviceTwinRepositoryError::PersistenceFailure))?;
+
+    let select_sql = adapt_sqlite_placeholders(
+        dialect,
+        "SELECT id, desired_value, desired_version, reported_value, reported_version FROM iot_device_twin_property WHERE tenant_id = ?1 AND organization_id = ?2 AND device_id = ?3 AND property_name = ?4 LIMIT 1",
+    );
+    let property_state: Option<TwinPropertyState> = match &mut *tx {
+        DeviceDbTransaction::Sqlite(connection) => {
+            let row = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
+                .bind(command.association.tenant_id)
+                .bind(command.association.organization_id)
+                .bind(&command.device_id)
+                .bind(&command.property_name)
+                .fetch_optional(&mut **connection)
+                .await
+                .map_err(|_| {
+                    SqliteRepoTxError::Twin(AiotDeviceTwinRepositoryError::PersistenceFailure)
+                })?;
+            match row {
+                None => Ok::<Option<TwinPropertyState>, SqliteRepoTxError>(None),
+                Some(row) => Ok(Some((
+                    row.try_get::<i64, _>("id").map_err(|_| {
+                        SqliteRepoTxError::Twin(AiotDeviceTwinRepositoryError::PersistenceFailure)
+                    })?,
+                    row.try_get::<Option<String>, _>("desired_value")
+                        .map_err(|_| {
+                            SqliteRepoTxError::Twin(
+                                AiotDeviceTwinRepositoryError::PersistenceFailure,
+                            )
+                        })?,
+                    row.try_get::<i64, _>("desired_version").map_err(|_| {
+                        SqliteRepoTxError::Twin(AiotDeviceTwinRepositoryError::PersistenceFailure)
+                    })?,
+                    row.try_get::<Option<String>, _>("reported_value")
+                        .map_err(|_| {
+                            SqliteRepoTxError::Twin(
+                                AiotDeviceTwinRepositoryError::PersistenceFailure,
+                            )
+                        })?,
+                    row.try_get::<i64, _>("reported_version").map_err(|_| {
+                        SqliteRepoTxError::Twin(AiotDeviceTwinRepositoryError::PersistenceFailure)
+                    })?,
+                ))),
+            }
+        }
+        DeviceDbTransaction::Postgres(connection) => {
+            let row = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
+                .bind(command.association.tenant_id)
+                .bind(command.association.organization_id)
+                .bind(&command.device_id)
+                .bind(&command.property_name)
+                .fetch_optional(&mut **connection)
+                .await
+                .map_err(|_| {
+                    SqliteRepoTxError::Twin(AiotDeviceTwinRepositoryError::PersistenceFailure)
+                })?;
+            match row {
+                None => Ok::<Option<TwinPropertyState>, SqliteRepoTxError>(None),
+                Some(row) => Ok(Some((
+                    row.try_get::<i64, _>("id").map_err(|_| {
+                        SqliteRepoTxError::Twin(AiotDeviceTwinRepositoryError::PersistenceFailure)
+                    })?,
+                    row.try_get::<Option<String>, _>("desired_value")
+                        .map_err(|_| {
+                            SqliteRepoTxError::Twin(
+                                AiotDeviceTwinRepositoryError::PersistenceFailure,
+                            )
+                        })?,
+                    row.try_get::<i64, _>("desired_version").map_err(|_| {
+                        SqliteRepoTxError::Twin(AiotDeviceTwinRepositoryError::PersistenceFailure)
+                    })?,
+                    row.try_get::<Option<String>, _>("reported_value")
+                        .map_err(|_| {
+                            SqliteRepoTxError::Twin(
+                                AiotDeviceTwinRepositoryError::PersistenceFailure,
+                            )
+                        })?,
+                    row.try_get::<i64, _>("reported_version").map_err(|_| {
+                        SqliteRepoTxError::Twin(AiotDeviceTwinRepositoryError::PersistenceFailure)
+                    })?,
+                ))),
+            }
+        }
+    }?;
+
+    if let Some((
+        id,
+        existing_desired,
+        existing_desired_version,
+        existing_reported,
+        existing_reported_version,
+    )) = property_state
+    {
+        let desired_value = command.desired_value_json.clone().or(existing_desired);
+        let reported_value = command.reported_value_json.clone().or(existing_reported);
+        let desired_version = if command.desired_value_json.is_some() {
+            existing_desired_version.saturating_add(1)
+        } else {
+            existing_desired_version
+        };
+        let reported_version = if command.reported_value_json.is_some() {
+            existing_reported_version.saturating_add(1)
+        } else {
+            existing_reported_version
+        };
+        let update_sql = adapt_placeholders_with_casts(
+            dialect,
+            "UPDATE iot_device_twin_property SET desired_value = ?1, desired_version = ?2, desired_updated_at = ?3, reported_value = ?4, reported_version = ?5, reported_updated_at = ?6, updated_at = ?7 WHERE id = ?8",
+            &[
+                (3, SqlCast::Timestamp),
+                (6, SqlCast::Timestamp),
+                (7, SqlCast::Timestamp),
+            ],
+        );
+        match &mut *tx {
+            DeviceDbTransaction::Sqlite(connection) => {
+                sqlx::query(sqlx::AssertSqlSafe(update_sql.as_str()))
+                    .bind(desired_value.as_deref())
+                    .bind(desired_version)
+                    .bind(&desired_updated_at)
+                    .bind(reported_value.as_deref())
+                    .bind(reported_version)
+                    .bind(&reported_updated_at)
+                    .bind(&updated_at)
+                    .bind(id)
+                    .execute(&mut **connection)
+                    .await?;
+            }
+            DeviceDbTransaction::Postgres(connection) => {
+                sqlx::query(sqlx::AssertSqlSafe(update_sql.as_str()))
+                    .bind(desired_value.as_deref())
+                    .bind(desired_version)
+                    .bind(&desired_updated_at)
+                    .bind(reported_value.as_deref())
+                    .bind(reported_version)
+                    .bind(&reported_updated_at)
+                    .bind(&updated_at)
+                    .bind(id)
+                    .execute(&mut **connection)
+                    .await?;
+            }
+        }
+    } else {
+        let property_row_id = allocate_row_id(tx, dialect, "iot_device_twin_property")
+            .await
+            .map_err(|_| {
+                SqliteRepoTxError::Twin(AiotDeviceTwinRepositoryError::PersistenceFailure)
+            })?;
+        let insert_sql = adapt_placeholders_with_casts(
+            dialect,
+            "INSERT INTO iot_device_twin_property (id, uuid, tenant_id, organization_id, data_scope, device_id, property_name, desired_value, desired_version, desired_updated_at, reported_value, reported_version, reported_updated_at, status, created_at, updated_at, version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, ?15, 0)",
+            &[
+                (10, SqlCast::Timestamp),
+                (13, SqlCast::Timestamp),
+                (14, SqlCast::Timestamp),
+                (15, SqlCast::Timestamp),
+            ],
+        );
+        match &mut *tx {
+            DeviceDbTransaction::Sqlite(connection) => {
+                sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
+                    .bind(property_row_id)
+                    .bind(format!(
+                        "twin-prop-{}-{}",
+                        command.device_id, command.property_name
+                    ))
+                    .bind(command.association.tenant_id)
+                    .bind(command.association.organization_id)
+                    .bind(command.association.data_scope as i64)
+                    .bind(&command.device_id)
+                    .bind(&command.property_name)
+                    .bind(command.desired_value_json.as_deref())
+                    .bind(if command.desired_value_json.is_some() {
+                        1
+                    } else {
+                        0
+                    })
+                    .bind(if command.desired_value_json.is_some() {
+                        Some(desired_updated_at.as_str())
+                    } else {
+                        None::<&str>
+                    })
+                    .bind(command.reported_value_json.as_deref())
+                    .bind(if command.reported_value_json.is_some() {
+                        1
+                    } else {
+                        0
+                    })
+                    .bind(if command.reported_value_json.is_some() {
+                        Some(reported_updated_at.as_str())
+                    } else {
+                        None::<&str>
+                    })
+                    .bind(&updated_at)
+                    .bind(&updated_at)
+                    .execute(&mut **connection)
+                    .await?;
+            }
+            DeviceDbTransaction::Postgres(connection) => {
+                sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
+                    .bind(property_row_id)
+                    .bind(format!(
+                        "twin-prop-{}-{}",
+                        command.device_id, command.property_name
+                    ))
+                    .bind(command.association.tenant_id)
+                    .bind(command.association.organization_id)
+                    .bind(command.association.data_scope as i64)
+                    .bind(&command.device_id)
+                    .bind(&command.property_name)
+                    .bind(command.desired_value_json.as_deref())
+                    .bind(if command.desired_value_json.is_some() {
+                        1
+                    } else {
+                        0
+                    })
+                    .bind(if command.desired_value_json.is_some() {
+                        Some(desired_updated_at.as_str())
+                    } else {
+                        None::<&str>
+                    })
+                    .bind(command.reported_value_json.as_deref())
+                    .bind(if command.reported_value_json.is_some() {
+                        1
+                    } else {
+                        0
+                    })
+                    .bind(if command.reported_value_json.is_some() {
+                        Some(reported_updated_at.as_str())
+                    } else {
+                        None::<&str>
+                    })
+                    .bind(&updated_at)
+                    .bind(&updated_at)
+                    .execute(&mut **connection)
+                    .await?;
+            }
+        }
+    }
+
+    recompute_twin_versions(
+        tx,
+        dialect,
+        &command.association,
+        &command.device_id,
+        &updated_at,
+    )
+    .await
+    .map_err(|_| SqliteRepoTxError::Twin(AiotDeviceTwinRepositoryError::PersistenceFailure))?;
+    Ok(())
 }
 
 impl AiotDeviceSessionRepository for SqlxDeviceRepository {
@@ -1934,307 +2307,12 @@ impl AiotDeviceTwinRepository for SqlxDeviceRepository {
         &self,
         command: AiotTwinPropertyUpsertCommand,
     ) -> Result<AiotDeviceTwinSnapshot, AiotDeviceTwinRepositoryError> {
-        let updated_at = command
-            .desired_updated_at
-            .clone()
-            .or(command.reported_updated_at.clone())
-            .unwrap_or_else(|| default_timestamp().to_string());
-        let desired_updated_at = command
-            .desired_updated_at
-            .clone()
-            .unwrap_or_else(|| default_timestamp().to_string());
-        let reported_updated_at = command
-            .reported_updated_at
-            .clone()
-            .unwrap_or_else(|| default_timestamp().to_string());
         let association = command.association.clone();
         let device_id = command.device_id.clone();
-
         self.db
             .with_device_transaction(|mut tx, dialect| {
-                let command = command;
-                let updated_at = updated_at;
-                let desired_updated_at = desired_updated_at;
-                let reported_updated_at = reported_updated_at;
                 Box::pin(async move {
-                    ensure_twin_root_row(
-                        &mut tx,
-                        dialect,
-                        &command.association,
-                        &command.device_id,
-                        &updated_at,
-                    )
-                    .await
-                    .map_err(|_| SqliteRepoTxError::Twin(AiotDeviceTwinRepositoryError::PersistenceFailure))?;
-
-                    let select_sql = adapt_sqlite_placeholders(
-                        dialect,
-                        "SELECT id, desired_value, desired_version, reported_value, reported_version FROM iot_device_twin_property WHERE tenant_id = ?1 AND organization_id = ?2 AND device_id = ?3 AND property_name = ?4 LIMIT 1",
-                    );
-                    let property_state: Option<TwinPropertyState> = match &mut tx {
-                            DeviceDbTransaction::Sqlite(connection) => {
-                                let row = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
-                                    .bind(command.association.tenant_id)
-                                    .bind(command.association.organization_id)
-                                    .bind(&command.device_id)
-                                    .bind(&command.property_name)
-                                    .fetch_optional(&mut **connection)
-                                    .await
-                                    .map_err(|_| {
-                                        SqliteRepoTxError::Twin(
-                                            AiotDeviceTwinRepositoryError::PersistenceFailure,
-                                        )
-                                    })?;
-                                match row {
-                                    None =>                                 Ok::<Option<TwinPropertyState>, SqliteRepoTxError>(None),
-                                    Some(row) => Ok(Some((
-                                        row.try_get::<i64, _>("id").map_err(|_| {
-                                            SqliteRepoTxError::Twin(
-                                                AiotDeviceTwinRepositoryError::PersistenceFailure,
-                                            )
-                                        })?,
-                                        row.try_get::<Option<String>, _>("desired_value")
-                                            .map_err(|_| {
-                                                SqliteRepoTxError::Twin(
-                                                    AiotDeviceTwinRepositoryError::PersistenceFailure,
-                                                )
-                                            })?,
-                                        row.try_get::<i64, _>("desired_version").map_err(|_| {
-                                            SqliteRepoTxError::Twin(
-                                                AiotDeviceTwinRepositoryError::PersistenceFailure,
-                                            )
-                                        })?,
-                                        row.try_get::<Option<String>, _>("reported_value")
-                                            .map_err(|_| {
-                                                SqliteRepoTxError::Twin(
-                                                    AiotDeviceTwinRepositoryError::PersistenceFailure,
-                                                )
-                                            })?,
-                                        row.try_get::<i64, _>("reported_version").map_err(|_| {
-                                            SqliteRepoTxError::Twin(
-                                                AiotDeviceTwinRepositoryError::PersistenceFailure,
-                                            )
-                                        })?,
-                                    ))),
-                                }
-                            }
-                            DeviceDbTransaction::Postgres(connection) => {
-                                let row = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
-                                    .bind(command.association.tenant_id)
-                                    .bind(command.association.organization_id)
-                                    .bind(&command.device_id)
-                                    .bind(&command.property_name)
-                                    .fetch_optional(&mut **connection)
-                                    .await
-                                    .map_err(|_| {
-                                        SqliteRepoTxError::Twin(
-                                            AiotDeviceTwinRepositoryError::PersistenceFailure,
-                                        )
-                                    })?;
-                                match row {
-                                    None =>                                 Ok::<Option<TwinPropertyState>, SqliteRepoTxError>(None),
-                                    Some(row) => Ok(Some((
-                                        row.try_get::<i64, _>("id").map_err(|_| {
-                                            SqliteRepoTxError::Twin(
-                                                AiotDeviceTwinRepositoryError::PersistenceFailure,
-                                            )
-                                        })?,
-                                        row.try_get::<Option<String>, _>("desired_value")
-                                            .map_err(|_| {
-                                                SqliteRepoTxError::Twin(
-                                                    AiotDeviceTwinRepositoryError::PersistenceFailure,
-                                                )
-                                            })?,
-                                        row.try_get::<i64, _>("desired_version").map_err(|_| {
-                                            SqliteRepoTxError::Twin(
-                                                AiotDeviceTwinRepositoryError::PersistenceFailure,
-                                            )
-                                        })?,
-                                        row.try_get::<Option<String>, _>("reported_value")
-                                            .map_err(|_| {
-                                                SqliteRepoTxError::Twin(
-                                                    AiotDeviceTwinRepositoryError::PersistenceFailure,
-                                                )
-                                            })?,
-                                        row.try_get::<i64, _>("reported_version").map_err(|_| {
-                                            SqliteRepoTxError::Twin(
-                                                AiotDeviceTwinRepositoryError::PersistenceFailure,
-                                            )
-                                        })?,
-                                    ))),
-                                }
-                            }
-                        }?;
-
-                    if let Some((
-                        id,
-                        existing_desired,
-                        existing_desired_version,
-                        existing_reported,
-                        existing_reported_version,
-                    )) = property_state
-                    {
-
-                        let desired_value = command.desired_value_json.clone().or(existing_desired);
-                        let reported_value = command.reported_value_json.clone().or(existing_reported);
-                        let desired_version = if command.desired_value_json.is_some() {
-                            existing_desired_version.saturating_add(1)
-                        } else {
-                            existing_desired_version
-                        };
-                        let reported_version = if command.reported_value_json.is_some() {
-                            existing_reported_version.saturating_add(1)
-                        } else {
-                            existing_reported_version
-                        };
-                        let update_sql = adapt_placeholders_with_casts(
-                            dialect,
-                            "UPDATE iot_device_twin_property SET desired_value = ?1, desired_version = ?2, desired_updated_at = ?3, reported_value = ?4, reported_version = ?5, reported_updated_at = ?6, updated_at = ?7 WHERE id = ?8",
-                            &[
-                                (3, SqlCast::Timestamp),
-                                (6, SqlCast::Timestamp),
-                                (7, SqlCast::Timestamp),
-                            ],
-                        );
-                        match &mut tx {
-                            DeviceDbTransaction::Sqlite(connection) => {
-                                sqlx::query(sqlx::AssertSqlSafe(update_sql.as_str()))
-                                    .bind(desired_value.as_deref())
-                                    .bind(desired_version)
-                                    .bind(&desired_updated_at)
-                                    .bind(reported_value.as_deref())
-                                    .bind(reported_version)
-                                    .bind(&reported_updated_at)
-                                    .bind(&updated_at)
-                                    .bind(id)
-                                    .execute(&mut **connection)
-                                    .await?;
-                            }
-                            DeviceDbTransaction::Postgres(connection) => {
-                                sqlx::query(sqlx::AssertSqlSafe(update_sql.as_str()))
-                                    .bind(desired_value.as_deref())
-                                    .bind(desired_version)
-                                    .bind(&desired_updated_at)
-                                    .bind(reported_value.as_deref())
-                                    .bind(reported_version)
-                                    .bind(&reported_updated_at)
-                                    .bind(&updated_at)
-                                    .bind(id)
-                                    .execute(&mut **connection)
-                                    .await?;
-                            }
-                        }
-                    } else {
-                        let property_row_id =
-                            allocate_row_id(&mut tx, dialect, "iot_device_twin_property")
-                                .await
-                                .map_err(|_| {
-                                    SqliteRepoTxError::Twin(
-                                        AiotDeviceTwinRepositoryError::PersistenceFailure,
-                                    )
-                                })?;
-                        let insert_sql = adapt_placeholders_with_casts(
-                            dialect,
-                            "INSERT INTO iot_device_twin_property (id, uuid, tenant_id, organization_id, data_scope, device_id, property_name, desired_value, desired_version, desired_updated_at, reported_value, reported_version, reported_updated_at, status, created_at, updated_at, version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, ?15, 0)",
-                            &[
-                                (10, SqlCast::Timestamp),
-                                (13, SqlCast::Timestamp),
-                                (14, SqlCast::Timestamp),
-                                (15, SqlCast::Timestamp),
-                            ],
-                        );
-                        match &mut tx {
-                            DeviceDbTransaction::Sqlite(connection) => {
-                                sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
-                                    .bind(property_row_id)
-                                    .bind(format!(
-                                        "twin-prop-{}-{}",
-                                        command.device_id, command.property_name
-                                    ))
-                                    .bind(command.association.tenant_id)
-                                    .bind(command.association.organization_id)
-                                    .bind(command.association.data_scope as i64)
-                                    .bind(&command.device_id)
-                                    .bind(&command.property_name)
-                                    .bind(command.desired_value_json.as_deref())
-                                    .bind(if command.desired_value_json.is_some() {
-                                        1
-                                    } else {
-                                        0
-                                    })
-                                    .bind(if command.desired_value_json.is_some() {
-                                        Some(desired_updated_at.as_str())
-                                    } else {
-                                        None::<&str>
-                                    })
-                                    .bind(command.reported_value_json.as_deref())
-                                    .bind(if command.reported_value_json.is_some() {
-                                        1
-                                    } else {
-                                        0
-                                    })
-                                    .bind(if command.reported_value_json.is_some() {
-                                        Some(reported_updated_at.as_str())
-                                    } else {
-                                        None::<&str>
-                                    })
-                                    .bind(&updated_at)
-                                    .bind(&updated_at)
-                                    .execute(&mut **connection)
-                                    .await?;
-                            }
-                            DeviceDbTransaction::Postgres(connection) => {
-                                sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
-                                    .bind(property_row_id)
-                                    .bind(format!(
-                                        "twin-prop-{}-{}",
-                                        command.device_id, command.property_name
-                                    ))
-                                    .bind(command.association.tenant_id)
-                                    .bind(command.association.organization_id)
-                                    .bind(command.association.data_scope as i64)
-                                    .bind(&command.device_id)
-                                    .bind(&command.property_name)
-                                    .bind(command.desired_value_json.as_deref())
-                                    .bind(if command.desired_value_json.is_some() {
-                                        1
-                                    } else {
-                                        0
-                                    })
-                                    .bind(if command.desired_value_json.is_some() {
-                                        Some(desired_updated_at.as_str())
-                                    } else {
-                                        None::<&str>
-                                    })
-                                    .bind(command.reported_value_json.as_deref())
-                                    .bind(if command.reported_value_json.is_some() {
-                                        1
-                                    } else {
-                                        0
-                                    })
-                                    .bind(if command.reported_value_json.is_some() {
-                                        Some(reported_updated_at.as_str())
-                                    } else {
-                                        None::<&str>
-                                    })
-                                    .bind(&updated_at)
-                                    .bind(&updated_at)
-                                    .execute(&mut **connection)
-                                    .await?;
-                            }
-                        }
-                    }
-
-                    recompute_twin_versions(
-                        &mut tx,
-                        dialect,
-                        &command.association,
-                        &command.device_id,
-                        &updated_at,
-                    )
-                    .await
-                    .map_err(|_| SqliteRepoTxError::Twin(AiotDeviceTwinRepositoryError::PersistenceFailure))?;
-                    Ok(())
+                    upsert_twin_property_in_transaction(&mut tx, dialect, command).await
                 })
             })
             .map_err(SqliteRepoTxError::into_twin)?;

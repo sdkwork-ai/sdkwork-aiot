@@ -738,6 +738,13 @@ fn events_routes_return_typed_event_collections_with_media_resource_identity() {
     assert!(admin_response.contains(r#""id":"media-res-001""#));
     assert!(admin_response.contains(r#""kind":"audio""#));
     assert!(admin_response.contains(r#""source":"object_storage""#));
+    let admin_json = response_body_json(&admin_response);
+    let media = &admin_json["data"][0]["media"];
+    assert_eq!(media["id"], "media-res-001");
+    assert!(media.get("objectBlobId").is_none());
+    assert!(media.get("bucketId").is_none());
+    assert!(media.get("objectKey").is_none());
+    assert!(media.get("objectVersion").is_none());
     assert!(admin_response.contains(r#""payload":{"codec":"opus","sampleRate":16000}"#));
     assert!(admin_response.contains(r#""deviceId":"device-777""#));
     assert!(admin_response.contains(r#""deviceId":"device-999""#));
@@ -796,9 +803,13 @@ fn command_routes_return_typed_command_payloads_with_media_resource_fields() {
     assert!(list_response.contains(r#""requestPayload":{"lang":"zh-CN","text":"xiaozhi-ready"}"#));
     assert!(list_response.contains(r#""requestMediaResourceId":"media-res-xyz""#));
     assert!(list_response.contains(r#""requestObjectBlobId":"obj-blob-xyz""#));
-    assert!(list_response.contains(
-        r#""requestMedia":{"id":"media-res-xyz","kind":"audio","mimeType":"audio/wav","objectBlobId":"obj-blob-xyz","sizeBytes":"8192","source":"object_storage"}"#
-    ));
+    let list_json = response_body_json(&list_response);
+    let request_media = &list_json["data"][0]["requestMedia"];
+    assert_eq!(request_media["id"], "media-res-xyz");
+    assert!(request_media.get("objectBlobId").is_none());
+    assert!(request_media.get("bucketId").is_none());
+    assert!(request_media.get("objectKey").is_none());
+    assert!(request_media.get("objectVersion").is_none());
     assert!(!list_response.contains(r#""requestAudioUrl":"#));
     assert!(list_response.contains(r#""status":"accepted""#));
     assert!(list_response.contains(r#""result":null"#));
@@ -3781,6 +3792,24 @@ fn standard_route_manifest_documents_match_route_contracts() {
             .filter(|route| route.surface == surface)
             .count();
         assert_eq!(routes.len(), contract_count);
+        let idempotent_operations = routes
+            .iter()
+            .filter(|route| {
+                route.get("idempotent").and_then(serde_json::Value::as_bool) == Some(true)
+            })
+            .filter_map(|route| route.get("operationId").and_then(serde_json::Value::as_str))
+            .collect::<std::collections::BTreeSet<_>>();
+        let expected = [
+            "devices.create",
+            "devices.update",
+            "devices.commands.create",
+            "devices.credentials.create",
+            "firmwareArtifacts.create",
+            "firmwareRollouts.create",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(idempotent_operations, expected);
     }
 }
 
@@ -4334,6 +4363,27 @@ fn backend_device_settings_history_records_revisions_and_supports_rollback() {
             .get("revision")
             .and_then(serde_json::Value::as_str),
         Some("1")
+    );
+
+    let paged_history = handle_api_request_bytes(
+        &admin,
+        b"GET /backend/v3/api/iot/devices/settings-history-001/settings/history?page=2&page_size=1 HTTP/1.1\r\nHost: local\r\nAuthorization: Bearer app-token\r\nAccess-Token: user-token\r\nX-Sdkwork-Tenant-Id: 100001\r\nX-Sdkwork-Organization-Id: 0\r\nX-Sdkwork-Permission-Scope: iot.deviceSettings.read\r\n\r\n",
+    )
+    .expect("paged settings history");
+    assert!(paged_history.starts_with("HTTP/1.1 200"));
+    let paged_body = response_body_json(&paged_history);
+    let paged_entries = list_data_items(&paged_body);
+    assert_eq!(paged_entries.len(), 1);
+    assert_eq!(
+        paged_entries[0]
+            .get("revision")
+            .and_then(serde_json::Value::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        resource_data_pointer(&paged_body, "/pageInfo/totalItems")
+            .and_then(serde_json::Value::as_str),
+        Some("2")
     );
 
     let rollback = handle_api_request_bytes(

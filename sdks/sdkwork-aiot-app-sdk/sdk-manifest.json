@@ -14,7 +14,7 @@
   "title": "SDKWork AIoT App API SDK",
   "apiVersion": "0.1.0",
   "authoritySpec": "../../apis/app-api/iot/sdkwork-aiot-app-api.openapi.json",
-  "generationInputSpec": "../../apis/app-api/iot/sdkwork-aiot-app-api.openapi.json",
+  "generationInputSpec": "../_generated-inputs/sdkwork-aiot-app-api.sdkgen.json",
   "sdkOwner": "sdkwork-aiot",
   "apiAuthority": "sdkwork-aiot-app-api",
   "discoverySurface": {

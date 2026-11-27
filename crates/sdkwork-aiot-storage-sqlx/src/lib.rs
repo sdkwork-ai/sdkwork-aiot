@@ -61,7 +61,9 @@ pub use outbox_worker::{
     ENV_OUTBOX_DISPATCH_INTERVAL_MS, ENV_OUTBOX_LAG_READY_THRESHOLD,
 };
 pub use persisted_entity::{
-    PersistedEntityError, PersistedEntityRecord, PersistedEntityRepository,
+    PersistedEntityDeletion, PersistedEntityError, PersistedEntityOrdinalAllocation,
+    PersistedEntityOrdinalRange, PersistedEntityRecord, PersistedEntityRepository,
+    PersistedEntityStatusFilter,
 };
 pub use postgres_sync::{BlockingPostgresPool, StoragePostgresError};
 use schema::ensure_device_schema;
@@ -133,7 +135,19 @@ pub fn migration_catalog() -> Vec<SqlMigration> {
             schema_version: schema_version(),
             sql: device_credential_active_unique_migration_sql(),
         },
+        SqlMigration {
+            version: "0005",
+            name: "aiot_outbox_claim_owner",
+            schema_version: schema_version(),
+            sql: outbox_claim_owner_migration_sql(),
+        },
     ]
+}
+
+pub fn outbox_claim_owner_migration_sql() -> &'static str {
+    r#"
+ALTER TABLE iot_outbox_event ADD COLUMN claim_owner_token VARCHAR(64);
+"#
 }
 
 pub fn device_credential_active_unique_migration_sql() -> &'static str {
@@ -662,8 +676,21 @@ impl AiotCommandRepository for InMemorySqlxDeviceRepository {
         if command.device_id != device_id {
             return Ok(None);
         }
+        if !matches!(command.status.as_str(), "accepted" | "dispatched") {
+            return Ok(Some(command.clone()));
+        }
         command.status = "cancelled".to_string();
-        Ok(Some(command.clone()))
+        let cancelled = command.clone();
+        let command_id = command.command_id.clone();
+        for delivery in state.deliveries.values_mut().filter(|delivery| {
+            delivery.tenant_id == association.tenant_id
+                && delivery.organization_id == association.organization_id
+                && delivery.command_id == command_id
+                && delivery.delivery_state == "pending"
+        }) {
+            delivery.delivery_state = "cancelled".to_string();
+        }
+        Ok(Some(cancelled))
     }
 }
 
@@ -799,7 +826,7 @@ impl AiotCommandDeliveryRepository for InMemorySqlxDeviceRepository {
             delivery_state: "pending".to_string(),
             created_at: default_timestamp().to_string(),
         };
-        state.deliveries.insert(command.command_id, record.clone());
+        state.deliveries.insert(record.id.clone(), record.clone());
         Ok(record)
     }
 
@@ -821,7 +848,9 @@ impl AiotCommandDeliveryRepository for InMemorySqlxDeviceRepository {
                     && state
                         .commands
                         .get(&scoped_command_key(association, &record.command_id))
-                        .is_some_and(|command| command.device_id == device_id)
+                        .is_some_and(|command| {
+                            command.device_id == device_id && command.status == "accepted"
+                        })
             })
             .take(limit)
             .cloned()
@@ -834,15 +863,65 @@ impl AiotCommandDeliveryRepository for InMemorySqlxDeviceRepository {
         command_id: &str,
     ) -> Result<(), AiotCommandDeliveryRepositoryError> {
         let mut state = self.state.lock().expect("sqlx device repo state poisoned");
-        let Some(record) = state.deliveries.get_mut(command_id) else {
-            return Err(AiotCommandDeliveryRepositoryError::CommandNotFound);
-        };
-        if record.tenant_id != association.tenant_id
-            || record.organization_id != association.organization_id
-        {
+        let command_key = scoped_command_key(association, command_id);
+        if !state.deliveries.values().any(|record| {
+            record.tenant_id == association.tenant_id
+                && record.organization_id == association.organization_id
+                && record.command_id == command_id
+                && record.delivery_state == "pending"
+        }) {
             return Err(AiotCommandDeliveryRepositoryError::CommandNotFound);
         }
-        record.delivery_state = "delivered".to_string();
+        let command = state
+            .commands
+            .get_mut(&command_key)
+            .ok_or(AiotCommandDeliveryRepositoryError::CommandNotFound)?;
+        if command.status != "accepted" {
+            return Err(AiotCommandDeliveryRepositoryError::CommandNotFound);
+        }
+        command.status = "dispatched".to_string();
+        for record in state.deliveries.values_mut().filter(|record| {
+            record.tenant_id == association.tenant_id
+                && record.organization_id == association.organization_id
+                && record.command_id == command_id
+                && record.delivery_state == "pending"
+        }) {
+            record.delivery_state = "delivered".to_string();
+        }
+        Ok(())
+    }
+
+    fn mark_failed(
+        &self,
+        association: &AiotStorageAssociation,
+        command_id: &str,
+    ) -> Result<(), AiotCommandDeliveryRepositoryError> {
+        let mut state = self.state.lock().expect("sqlx device repo state poisoned");
+        let command_key = scoped_command_key(association, command_id);
+        if !state.deliveries.values().any(|record| {
+            record.tenant_id == association.tenant_id
+                && record.organization_id == association.organization_id
+                && record.command_id == command_id
+                && record.delivery_state == "pending"
+        }) {
+            return Err(AiotCommandDeliveryRepositoryError::CommandNotFound);
+        }
+        let command = state
+            .commands
+            .get_mut(&command_key)
+            .ok_or(AiotCommandDeliveryRepositoryError::CommandNotFound)?;
+        if command.status != "accepted" {
+            return Err(AiotCommandDeliveryRepositoryError::CommandNotFound);
+        }
+        command.status = "failed".to_string();
+        for record in state.deliveries.values_mut().filter(|record| {
+            record.tenant_id == association.tenant_id
+                && record.organization_id == association.organization_id
+                && record.command_id == command_id
+                && record.delivery_state == "pending"
+        }) {
+            record.delivery_state = "failed".to_string();
+        }
         Ok(())
     }
 }

@@ -38,6 +38,38 @@ fn health_response_is_plain_http_and_safe_for_load_balancers() {
 }
 
 #[test]
+fn not_ready_response_uses_http_503_without_changing_liveness() {
+    let response = build_health_response("sdkwork-aiot-device-edge-runtime", false);
+    assert_eq!(response.status, HttpStatus::ServiceUnavailable);
+    assert!(response.body.contains("\"ready\":false"));
+
+    let mut server = TransportServer::standard_standalone().expect("server");
+    server.health.ready = false;
+    let ready = handle_http_request_bytes(&server, b"GET /readyz HTTP/1.1\r\nHost: local\r\n\r\n")
+        .expect("ready");
+    assert!(ready.starts_with("HTTP/1.1 503 Service Unavailable"));
+    assert!(ready.contains("\"ready\":false"));
+
+    let health =
+        handle_http_request_bytes(&server, b"GET /healthz HTTP/1.1\r\nHost: local\r\n\r\n")
+            .expect("health");
+    assert!(health.starts_with("HTTP/1.1 200 OK"));
+}
+
+#[test]
+fn panicking_readiness_probe_returns_http_503() {
+    let mut server = TransportServer::standard_standalone().expect("server");
+    server.health = server
+        .health
+        .with_readiness_probe(|| panic!("readiness probe failed"));
+
+    let ready = handle_http_request_bytes(&server, b"GET /readyz HTTP/1.1\r\nHost: local\r\n\r\n")
+        .expect("ready");
+    assert!(ready.starts_with("HTTP/1.1 503 Service Unavailable"));
+    assert!(ready.contains("\"ready\":false"));
+}
+
+#[test]
 fn http_status_conflict_maps_to_standard_http_409_semantics() {
     assert_eq!(HttpStatus::Conflict.code(), 409);
     assert_eq!(HttpStatus::Conflict.reason(), "Conflict");
@@ -154,6 +186,25 @@ fn websocket_decoder_reports_complete_frame_length_for_streaming_sessions() {
     let error = sdkwork_aiot_transport::decode_websocket_frame_prefix(partial)
         .expect_err("partial frame must not parse");
     assert_eq!(error.code, "transport.websocket.incomplete_frame");
+}
+
+#[test]
+fn websocket_decoder_rejects_oversized_and_malformed_frames() {
+    let oversized = [0x82, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
+    let error = decode_websocket_frame(&oversized).expect_err("oversized frame");
+    assert_eq!(error.code, "transport.websocket.frame_too_large");
+
+    let error = decode_websocket_frame(&[0x01, 0x00]).expect_err("fragmented frame");
+    assert_eq!(
+        error.code,
+        "transport.websocket.fragmented_frame_unsupported"
+    );
+
+    let error = decode_websocket_frame(&[0xc1, 0x00]).expect_err("rsv bit");
+    assert_eq!(error.code, "transport.websocket.rsv_bit_set");
+
+    let error = decode_websocket_frame(&[0x89, 0x7e, 0x00, 0x7e]).expect_err("large control frame");
+    assert_eq!(error.code, "transport.websocket.control_frame_too_large");
 }
 
 #[test]

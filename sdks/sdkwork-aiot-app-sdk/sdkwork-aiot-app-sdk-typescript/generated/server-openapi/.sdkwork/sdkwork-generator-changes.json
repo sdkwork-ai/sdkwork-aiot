@@ -3,19 +3,20 @@
   "generator": "@sdkwork/sdk-generator",
   "sdk": {
     "name": "sdkwork-aiot-app-sdk",
-    "version": "0.1.19",
+    "version": "0.1.21",
     "language": "typescript",
     "sdkType": "app",
     "protocol": "http",
     "packageName": "@sdkwork/aiot-app-sdk"
   },
-  "changeFingerprint": "bc33665b9665c39e56b88c8d73f3aef9a4e29df7e7a93082e4f08eebd5cc4340",
+  "changeFingerprint": "024d72de597ecb0f051ceda9171324a1f081514bee2adfd31ffd92f028edf4af",
   "changes": {
     "createdGeneratedFiles": [],
     "updatedGeneratedFiles": [
       "CHANGELOG.md",
       "package.json",
-      "sdkwork-sdk.json"
+      "sdkwork-sdk.json",
+      "src/types/index.ts"
     ],
     "unchangedGeneratedFiles": [
       "bin/publish-core.mjs",
@@ -39,11 +40,8 @@
       "src/types/aiot-command-result.ts",
       "src/types/aiot-command.ts",
       "src/types/aiot-device-create-request.ts",
-      "src/types/aiot-device-list-response.ts",
-      "src/types/aiot-device-response.ts",
       "src/types/aiot-device-update-request.ts",
       "src/types/aiot-device.ts",
-      "src/types/aiot-event-list-response.ts",
       "src/types/aiot-event.ts",
       "src/types/aiot-twin-response.ts",
       "src/types/common.ts",
@@ -52,7 +50,6 @@
       "src/types/devices-twin-retrieve-response.ts",
       "src/types/devices-update-response.ts",
       "src/types/field-error.ts",
-      "src/types/index.ts",
       "src/types/json-value.ts",
       "src/types/media-access.ts",
       "src/types/media-ai-provenance.ts",
@@ -72,7 +69,9 @@
       "src/types/sdk-work-resource-response.ts",
       "tsconfig.json"
     ],
-    "deletedGeneratedFiles": [],
+    "deletedGeneratedFiles": [
+      "src/types/aiot-event-list-response.ts"
+    ],
     "scaffoldedFiles": [],
     "preservedScaffoldFiles": [
       "custom/build-runtime.mjs",
@@ -83,10 +82,18 @@
   "impact": {
     "schemaVersion": 1,
     "areas": [
+      "models",
       "build-metadata",
       "documentation"
     ],
     "details": [
+      {
+        "area": "models",
+        "paths": [
+          "src/types/aiot-event-list-response.ts",
+          "src/types/index.ts"
+        ]
+      },
       {
         "area": "build-metadata",
         "paths": [
@@ -102,18 +109,18 @@
       }
     ],
     "requiresVerification": true,
-    "summary": "Detected impact areas: build-metadata, documentation. Verification is required."
+    "summary": "Detected impact areas: models, build-metadata, documentation. Verification is required."
   },
   "verificationPlan": {
     "shouldRun": true,
     "runPhase": "now",
-    "summary": "Detected impact areas: build-metadata, documentation. Verification is required. Run the required verification commands now against the generated SDK output.",
+    "summary": "Detected impact areas: models, build-metadata, documentation. Verification is required. Run the required verification commands now against the generated SDK output.",
     "steps": [
       {
         "id": "check",
         "title": "Unified package check",
         "required": true,
-        "rationale": "Validate the generated package with the unified publish helper. Triggered by: build-metadata, documentation.",
+        "rationale": "Validate the generated package with the unified publish helper. Triggered by: models, build-metadata, documentation.",
         "workingDirectory": "D:\\sdkwork-space\\sdkwork-aiot\\sdks\\sdkwork-aiot-app-sdk\\sdkwork-aiot-app-sdk-typescript\\generated\\server-openapi",
         "command": "node",
         "args": [
@@ -131,7 +138,7 @@
         "id": "build",
         "title": "Unified package build",
         "required": true,
-        "rationale": "Run the full package build because this language uses a lighter check path than the final build. Triggered by: build-metadata, documentation.",
+        "rationale": "Run the full package build because this language uses a lighter check path than the final build. Triggered by: models, build-metadata, documentation.",
         "workingDirectory": "D:\\sdkwork-space\\sdkwork-aiot\\sdks\\sdkwork-aiot-app-sdk\\sdkwork-aiot-app-sdk-typescript\\generated\\server-openapi",
         "command": "node",
         "args": [
@@ -149,12 +156,14 @@
   },
   "executionDecision": {
     "schemaVersion": 1,
-    "riskLevel": "medium",
+    "riskLevel": "high",
     "nextAction": "verify",
     "requiresManualReview": false,
     "applyRequiresExpectedFingerprint": false,
     "summary": "Changes have been applied. Run the required verification plan now.",
     "reasons": [
+      "deleted-generated-files",
+      "manual-review-required",
       "verification-required"
     ]
   },

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sha256Hash } from '@sdkwork/utils';
 
 import {
@@ -6,6 +6,7 @@ import {
   createAiotAgentsDialoguePortFromSdk,
   createAiotCommandService,
   createAiotVoiceDialogueService,
+  createAiotVoiceService,
   pollCommandResult,
 } from '../src';
 
@@ -363,5 +364,344 @@ describe('aiot-app-core voice dialogue service', () => {
     });
 
     expect(onDialogueComplete).toHaveBeenCalledWith('auto reply');
+  });
+
+  it('discards stale replies and starts a fresh session after the device changes', async () => {
+    let resolveFirstReply: ((value: { content: string }) => void) | undefined;
+    const firstReply = new Promise<{ content: string }>((resolve) => {
+      resolveFirstReply = resolve;
+    });
+    const speakOnDevice = vi.fn().mockResolvedValue(undefined);
+    const stopListening = vi.fn();
+    const createSession = vi.fn()
+      .mockReturnValueOnce({ id: 'session-device-a' })
+      .mockReturnValueOnce({ id: 'session-device-b' });
+    const sendMessage = vi.fn()
+      .mockReturnValueOnce(firstReply)
+      .mockResolvedValueOnce({ content: 'device b reply' });
+    const dialogue = createAiotVoiceDialogueService({
+      agentService: {
+        createSession,
+        getMessages: vi.fn().mockReturnValue([]),
+        getSessions: vi.fn().mockReturnValue([]),
+        getToolCalls: vi.fn().mockReturnValue([]),
+        sendMessage,
+      } as never,
+      voiceService: {
+        isCloudVoiceConfigured: () => false,
+        isListening: () => false,
+        listVoiceDevices: vi.fn().mockResolvedValue([
+          { deviceId: 'device-a', displayName: 'A', online: true, status: 'online' },
+          { deviceId: 'device-b', displayName: 'B', online: true, status: 'online' },
+        ]),
+        speakOnDevice,
+        speakLocally: vi.fn(),
+        speakViaCloud: vi.fn(),
+        startListening: vi.fn(),
+        stopListening,
+      } as never,
+    });
+
+    dialogue.selectDevice('device-a');
+    const staleTurn = dialogue.runDialogueTurn('hello');
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    dialogue.selectDevice('device-b');
+    resolveFirstReply?.({ content: 'stale device a reply' });
+
+    await expect(staleTurn).rejects.toMatchObject({ name: 'AbortError' });
+    expect(stopListening).toHaveBeenCalledTimes(2);
+    expect(speakOnDevice).not.toHaveBeenCalled();
+    expect((await dialogue.getCatalog()).lastAssistantReply).toBe('');
+
+    await expect(dialogue.runDialogueTurn('hello again')).resolves.toBe('device b reply');
+    expect(createSession).toHaveBeenNthCalledWith(1, 'device-a', 'AIoT 语音对话');
+    expect(createSession).toHaveBeenNthCalledWith(2, 'device-b', 'AIoT 语音对话');
+    expect(sendMessage).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      deviceId: 'device-b',
+      sessionId: 'session-device-b',
+    }));
+    expect(speakOnDevice).toHaveBeenCalledWith('device-b', 'device b reply', 'session-device-b');
+  });
+
+  it('ignores an outdated device list response after device selection changes', async () => {
+    let resolveOutdated: ((devices: Array<{ deviceId: string; displayName: string; online: boolean; status: string }>) => void) | undefined;
+    const outdatedDevices = new Promise<Array<{ deviceId: string; displayName: string; online: boolean; status: string }>>((resolve) => {
+      resolveOutdated = resolve;
+    });
+    const listVoiceDevices = vi.fn()
+      .mockReturnValueOnce(outdatedDevices)
+      .mockResolvedValueOnce([
+        { deviceId: 'device-b', displayName: 'B', online: true, status: 'online' },
+      ]);
+    const dialogue = createAiotVoiceDialogueService({
+      agentService: {
+        createSession: vi.fn(),
+        getMessages: vi.fn(),
+        getSessions: vi.fn(),
+        getToolCalls: vi.fn(),
+        sendMessage: vi.fn(),
+      } as never,
+      voiceService: {
+        isCloudVoiceConfigured: () => false,
+        isListening: () => false,
+        listVoiceDevices,
+        speakOnDevice: vi.fn(),
+        speakLocally: vi.fn(),
+        speakViaCloud: vi.fn(),
+        startListening: vi.fn(),
+        stopListening: vi.fn(),
+      } as never,
+    });
+
+    const outdatedCatalog = dialogue.getCatalog();
+    dialogue.selectDevice('device-b');
+    const latestCatalog = await dialogue.getCatalog();
+    resolveOutdated?.([
+      { deviceId: 'device-a', displayName: 'A', online: true, status: 'online' },
+    ]);
+    await outdatedCatalog;
+
+    expect(latestCatalog.selectedDeviceId).toBe('device-b');
+    expect(latestCatalog.devices.map((device) => device.deviceId)).toEqual(['device-b']);
+  });
+});
+
+describe('aiot-app-core voice capture cleanup', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('stops recording, clears its timer, and releases every media track', async () => {
+    vi.useFakeTimers();
+    const stopTrack = vi.fn();
+    const stream = { getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream;
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn().mockResolvedValue(stream) } });
+    let recorder: FakeMediaRecorder;
+    class FakeMediaRecorder {
+      mimeType = 'audio/webm';
+      state: RecordingState = 'inactive';
+      ondataavailable: ((event: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      constructor() {
+        recorder = this;
+      }
+      start() {
+        this.state = 'recording';
+      }
+      stop() {
+        this.state = 'inactive';
+        this.onstop?.();
+      }
+    }
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+    const transcribe = vi.fn().mockResolvedValue({ text: 'unused' });
+    const service = createAiotVoiceService({
+      aiotClient: {} as never,
+      speechRecognition: null,
+      speechSynthesis: null,
+      voiceDialoguePort: {
+        configured: true,
+        synthesize: vi.fn(),
+        transcribe,
+      },
+    });
+
+    await service.startListening(vi.fn(), { maxRecordingMs: 30_000 });
+    expect(service.isListening()).toBe(true);
+    service.stopListening();
+    service.stopListening();
+
+    expect(recorder!.state).toBe('inactive');
+    expect(stopTrack).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(transcribe).not.toHaveBeenCalled();
+  });
+
+  it('releases a media stream that arrives after listening was cancelled', async () => {
+    let resolveStream!: (stream: MediaStream) => void;
+    const getUserMedia = vi.fn(() => new Promise<MediaStream>((resolve) => {
+      resolveStream = resolve;
+    }));
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+    vi.stubGlobal('MediaRecorder', class {});
+    const service = createAiotVoiceService({
+      aiotClient: {} as never,
+      speechRecognition: null,
+      speechSynthesis: null,
+      voiceDialoguePort: {
+        configured: true,
+        synthesize: vi.fn(),
+        transcribe: vi.fn(),
+      },
+    });
+
+    const pending = service.startListening(vi.fn());
+    service.stopListening();
+    const stopTrack = vi.fn();
+    resolveStream({ getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream);
+    await pending;
+
+    expect(stopTrack).toHaveBeenCalledTimes(1);
+    expect(service.isListening()).toBe(false);
+  });
+});
+
+describe('aiot-app-core voice playback cleanup', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  function createPlaybackHarness() {
+    const audios: FakeAudio[] = [];
+    class FakeAudio {
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      paused = false;
+      removedSource = false;
+      unloaded = false;
+      constructor(public src: string) {
+        audios.push(this);
+      }
+      play() {
+        return Promise.resolve();
+      }
+      pause() {
+        this.paused = true;
+      }
+      removeAttribute(name: string) {
+        if (name === 'src') {
+          this.removedSource = true;
+        }
+      }
+      load() {
+        this.unloaded = true;
+      }
+    }
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('Audio', FakeAudio);
+    const service = createAiotVoiceService({
+      aiotClient: {} as never,
+      speechRecognition: null,
+      speechSynthesis: null,
+      voiceDialoguePort: {
+        configured: true,
+        synthesize: vi.fn().mockResolvedValue({ audioUrl: '/tts/reply.mp3' }),
+        transcribe: vi.fn(),
+      },
+    });
+    return { audios, service };
+  }
+
+  it('releases the audio element after playback ends', async () => {
+    const { audios, service } = createPlaybackHarness();
+
+    const pending = service.speakViaCloud('hello');
+    await vi.waitFor(() => expect(audios).toHaveLength(1));
+    audios[0]?.onended?.();
+    await pending;
+
+    expect(audios[0]).toMatchObject({
+      onended: null,
+      onerror: null,
+      paused: true,
+      removedSource: true,
+      unloaded: true,
+    });
+  });
+
+  it('releases the audio element when playback fails', async () => {
+    const { audios, service } = createPlaybackHarness();
+    vi.spyOn(Audio.prototype, 'play').mockRejectedValue(new Error('autoplay blocked'));
+
+    await expect(service.speakViaCloud('hello')).rejects.toThrow('autoplay blocked');
+
+    expect(audios).toHaveLength(1);
+    expect(audios[0]).toMatchObject({ paused: true, removedSource: true, unloaded: true });
+  });
+
+  it('times out stalled playback and releases its media resources', async () => {
+    vi.useFakeTimers();
+    const { audios, service } = createPlaybackHarness();
+
+    const pending = service.speakViaCloud('hello');
+    const assertion = expect(pending).rejects.toThrow('timed out');
+    await vi.advanceTimersByTimeAsync(60_000);
+    await assertion;
+
+    expect(audios[0]).toMatchObject({ paused: true, removedSource: true, unloaded: true });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('times out local speech and clears utterance handlers', async () => {
+    vi.useFakeTimers();
+    let utterance!: FakeUtterance;
+    class FakeUtterance {
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      lang = '';
+      constructor(public text: string) {
+        utterance = this;
+      }
+    }
+    const speechSynthesis = { cancel: vi.fn(), speak: vi.fn() };
+    vi.stubGlobal('window', { speechSynthesis });
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+    const service = createAiotVoiceService({
+      aiotClient: {} as never,
+      speechRecognition: null,
+      speechSynthesis: speechSynthesis as never,
+    });
+
+    const pending = service.speakLocally('hello');
+    await vi.advanceTimersByTimeAsync(60_000);
+    await pending;
+
+    expect(speechSynthesis.cancel).toHaveBeenCalledTimes(1);
+    expect(utterance).toMatchObject({ onend: null, onerror: null });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('cancels local speech when listening stops', async () => {
+    vi.useFakeTimers();
+    let utterance!: FakeUtterance;
+    class FakeUtterance {
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      lang = '';
+      constructor(public text: string) {
+        utterance = this;
+      }
+    }
+    const speechSynthesis = { cancel: vi.fn(), speak: vi.fn() };
+    vi.stubGlobal('window', { speechSynthesis });
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+    const service = createAiotVoiceService({
+      aiotClient: {} as never,
+      speechRecognition: null,
+      speechSynthesis: speechSynthesis as never,
+    });
+
+    const pending = service.speakLocally('hello');
+    service.stopListening();
+    await pending;
+
+    expect(speechSynthesis.cancel).toHaveBeenCalledTimes(2);
+    expect(utterance).toMatchObject({ onend: null, onerror: null });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('aborts superseded playback when listening stops', async () => {
+    const { audios, service } = createPlaybackHarness();
+
+    const first = service.speakViaCloud('first reply');
+    const second = service.speakViaCloud('second reply');
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    service.stopListening();
+    await expect(second).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(audios).toHaveLength(2);
+    expect(audios.every((audio) => audio.paused && audio.removedSource && audio.unloaded)).toBe(true);
   });
 });

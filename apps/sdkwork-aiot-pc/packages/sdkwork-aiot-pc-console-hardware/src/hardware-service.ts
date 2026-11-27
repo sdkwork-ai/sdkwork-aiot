@@ -18,7 +18,7 @@
  * the AIoT application shell's.
  */
 
-import type { SdkworkAiotAppClient } from '@sdkwork/aiot-app-sdk';
+import type { SdkworkAiotAppClient } from '@sdkwork/aiot-pc-core';
 
 import {
   describeConsoleHardwareError,

@@ -7,7 +7,8 @@ mod xiaozhi_mcp_invoke;
 mod xiaozhi_ws_media_session;
 
 pub use active_ws_sessions::{
-    active_ws_session_id, active_ws_sessions, register_active_ws_session, touch_active_ws_session,
+    active_ws_protocol_version, active_ws_session_id, active_ws_sessions,
+    register_active_ws_session, set_active_ws_protocol_version, touch_active_ws_session,
     unregister_active_ws_session, unregister_active_ws_session_if,
 };
 pub use command_delivery_worker::start_command_delivery_worker;
@@ -34,7 +35,7 @@ pub use xiaozhi_mcp_invoke::{
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io;
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -56,7 +57,8 @@ use sdkwork_aiot_intelligence_bridge::{
 use sdkwork_aiot_protocol::{MessageClass, MessageCodec, ProtocolEnvelope};
 use sdkwork_aiot_service_host::{AiotRuntime, AiotRuntimePressure, BackpressureAction};
 use sdkwork_aiot_storage::{
-    AiotProtocolIngestUnitOfWork, AiotStorageWriteKind, InMemoryProtocolIngestUnitOfWork,
+    AiotProtocolIngestUnitOfWork, AiotStorageAssociation, AiotStorageWriteKind,
+    InMemoryProtocolIngestUnitOfWork,
 };
 use sdkwork_aiot_storage_sqlx::{
     open_aiot_device_database_from_env, outbox_readiness_probe,
@@ -116,6 +118,11 @@ const ENV_XIAOZHI_ACTIVATE_EXPECTED_HMAC: &str = "SDKWORK_AIOT_XIAOZHI_ACTIVATE_
 const ENV_XIAOZHI_ACTIVATE_STRICT_V2: &str = "SDKWORK_AIOT_XIAOZHI_ACTIVATE_STRICT_V2";
 const ENV_XIAOZHI_ACTIVATION_REGISTRY_PATH: &str = "SDKWORK_AIOT_XIAOZHI_ACTIVATION_REGISTRY_PATH";
 const ENV_XIAOZHI_ACTIVATION_REGISTRY_KIND: &str = "SDKWORK_AIOT_XIAOZHI_ACTIVATION_REGISTRY_KIND";
+const ENV_XIAOZHI_ACTIVATION_REGISTRY_CAPACITY: &str =
+    "SDKWORK_AIOT_XIAOZHI_ACTIVATION_REGISTRY_CAPACITY";
+const DEFAULT_ACTIVATION_REGISTRY_CAPACITY: usize = 10_000;
+const MAX_ACTIVATION_REGISTRY_CAPACITY: usize = 100_000;
+const MAX_ACTIVATION_REGISTRY_RECORD_BYTES: usize = 3 * 1024 * 1024;
 const ENV_XIAOZHI_ACTIVATION_REGISTRY_LOCK_WAIT_MILLIS: &str =
     "SDKWORK_AIOT_XIAOZHI_ACTIVATION_REGISTRY_LOCK_WAIT_MILLIS";
 const ENV_XIAOZHI_ACTIVATION_REGISTRY_LOCK_POLL_MILLIS: &str =
@@ -197,8 +204,114 @@ pub trait XiaozhiActivationVerifier: Send + Sync {
     fn is_accepted(&self, request: &HttpRequest) -> bool;
 }
 
+/// A challenge could not be durably registered or safely consumed.
+///
+/// Backend sources remain available through [`std::error::Error::source`], while
+/// display and debug output deliberately omit connection strings and challenge data.
+pub enum XiaozhiActivationChallengeRegistryError {
+    /// The cleaned registry has no room for a new challenge.
+    CapacityExceeded { capacity: usize },
+    /// An in-memory registry mutex was poisoned by an earlier panic.
+    LockPoisoned,
+    /// File-backed registry I/O failed.
+    Io { source: io::Error },
+    /// SQLite registry persistence failed.
+    Sqlite { source: StorageSqliteError },
+    /// Redis registry persistence failed.
+    Redis { source: redis::RedisError },
+    /// A file record exceeds the bounded per-record size.
+    RecordTooLarge { max_bytes: usize },
+}
+
+impl std::fmt::Debug for XiaozhiActivationChallengeRegistryError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CapacityExceeded { capacity } => formatter
+                .debug_struct("CapacityExceeded")
+                .field("capacity", capacity)
+                .finish(),
+            Self::LockPoisoned => formatter.write_str("LockPoisoned"),
+            Self::Io { .. } => formatter.write_str("Io"),
+            Self::Sqlite { .. } => formatter.write_str("Sqlite"),
+            Self::Redis { .. } => formatter.write_str("Redis"),
+            Self::RecordTooLarge { max_bytes } => formatter
+                .debug_struct("RecordTooLarge")
+                .field("max_bytes", max_bytes)
+                .finish(),
+        }
+    }
+}
+
+impl std::fmt::Display for XiaozhiActivationChallengeRegistryError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CapacityExceeded { capacity } => {
+                write!(
+                    formatter,
+                    "activation challenge registry capacity {capacity} exhausted"
+                )
+            }
+            Self::LockPoisoned => {
+                formatter.write_str("activation challenge registry lock poisoned")
+            }
+            Self::Io { .. } => formatter.write_str("activation challenge registry I/O failed"),
+            Self::Sqlite { .. } => {
+                formatter.write_str("activation challenge registry SQLite operation failed")
+            }
+            Self::Redis { .. } => {
+                formatter.write_str("activation challenge registry Redis operation failed")
+            }
+            Self::RecordTooLarge { .. } => {
+                formatter.write_str("activation challenge registry record too large")
+            }
+        }
+    }
+}
+
+impl std::error::Error for XiaozhiActivationChallengeRegistryError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source } => Some(source),
+            Self::Sqlite { source } => Some(source),
+            Self::Redis { source } => Some(source),
+            Self::CapacityExceeded { .. } | Self::LockPoisoned | Self::RecordTooLarge { .. } => {
+                None
+            }
+        }
+    }
+}
+
+impl From<io::Error> for XiaozhiActivationChallengeRegistryError {
+    fn from(source: io::Error) -> Self {
+        Self::Io { source }
+    }
+}
+
+impl From<StorageSqliteError> for XiaozhiActivationChallengeRegistryError {
+    fn from(source: StorageSqliteError) -> Self {
+        Self::Sqlite { source }
+    }
+}
+
+impl From<redis::RedisError> for XiaozhiActivationChallengeRegistryError {
+    fn from(source: redis::RedisError) -> Self {
+        Self::Redis { source }
+    }
+}
+
+/// Persists one-time activation challenges.
+///
+/// Registration is fallible so callers can fail closed instead of issuing a
+/// challenge that cannot later be consumed. Consumption returns `false` for a
+/// missing, expired, poisoned, or unavailable registry.
 pub trait XiaozhiActivationChallengeRegistry: Send + Sync {
-    fn register_challenge(&self, request: &HttpRequest, challenge: &str, timeout_ms: u32);
+    fn register_challenge(
+        &self,
+        request: &HttpRequest,
+        challenge: &str,
+        timeout_ms: u32,
+    ) -> Result<(), XiaozhiActivationChallengeRegistryError>;
+
     fn consume_challenge(&self, request: &HttpRequest, challenge: &str) -> bool;
 }
 
@@ -223,12 +336,19 @@ struct ActivationRegistryRecord {
 #[derive(Debug, Clone)]
 pub struct InMemoryXiaozhiActivationChallengeRegistry {
     entries: Arc<Mutex<HashMap<ActivationChallengeKey, ActivationChallengeEntry>>>,
+    capacity: usize,
 }
 
 impl InMemoryXiaozhiActivationChallengeRegistry {
     pub fn new() -> Self {
+        Self::with_capacity(activation_registry_capacity_from_env())
+    }
+
+    /// Creates a registry with a capacity clamped to the supported safe range.
+    pub fn with_capacity(capacity: usize) -> Self {
         Self {
             entries: Arc::new(Mutex::new(HashMap::new())),
+            capacity: normalize_activation_registry_capacity(capacity),
         }
     }
 }
@@ -240,7 +360,12 @@ impl Default for InMemoryXiaozhiActivationChallengeRegistry {
 }
 
 impl XiaozhiActivationChallengeRegistry for InMemoryXiaozhiActivationChallengeRegistry {
-    fn register_challenge(&self, request: &HttpRequest, challenge: &str, timeout_ms: u32) {
+    fn register_challenge(
+        &self,
+        request: &HttpRequest,
+        challenge: &str,
+        timeout_ms: u32,
+    ) -> Result<(), XiaozhiActivationChallengeRegistryError> {
         activation_registry_mark_backend(ACTIVATION_REGISTRY_BACKEND_IN_MEMORY);
         ACTIVATION_REGISTRY_STATS
             .register_total
@@ -248,9 +373,22 @@ impl XiaozhiActivationChallengeRegistry for InMemoryXiaozhiActivationChallengeRe
         let mut entries = self
             .entries
             .lock()
-            .expect("xiaozhi activation challenge registry lock");
-        let pruned = register_challenge_in_entries(&mut entries, request, challenge, timeout_ms);
+            .map_err(|_| XiaozhiActivationChallengeRegistryError::LockPoisoned)?;
+        let (registered, pruned) = register_challenge_in_entries(
+            &mut entries,
+            request,
+            challenge,
+            timeout_ms,
+            self.capacity,
+        );
         activation_registry_add_pruned(pruned);
+        if registered {
+            Ok(())
+        } else {
+            Err(XiaozhiActivationChallengeRegistryError::CapacityExceeded {
+                capacity: self.capacity,
+            })
+        }
     }
 
     fn consume_challenge(&self, request: &HttpRequest, challenge: &str) -> bool {
@@ -258,10 +396,10 @@ impl XiaozhiActivationChallengeRegistry for InMemoryXiaozhiActivationChallengeRe
         ACTIVATION_REGISTRY_STATS
             .consume_total
             .fetch_add(1, Ordering::Relaxed);
-        let mut entries = self
-            .entries
-            .lock()
-            .expect("xiaozhi activation challenge registry lock");
+        let Ok(mut entries) = self.entries.lock() else {
+            activation_registry_record_consume_outcome(false);
+            return false;
+        };
         let (consumed, pruned) = consume_challenge_in_entries(&mut entries, request, challenge);
         activation_registry_add_pruned(pruned);
         activation_registry_record_consume_outcome(consumed);
@@ -273,7 +411,14 @@ impl XiaozhiActivationChallengeRegistry for InMemoryXiaozhiActivationChallengeRe
 pub struct NoopXiaozhiActivationChallengeRegistry;
 
 impl XiaozhiActivationChallengeRegistry for NoopXiaozhiActivationChallengeRegistry {
-    fn register_challenge(&self, _request: &HttpRequest, _challenge: &str, _timeout_ms: u32) {}
+    fn register_challenge(
+        &self,
+        _request: &HttpRequest,
+        _challenge: &str,
+        _timeout_ms: u32,
+    ) -> Result<(), XiaozhiActivationChallengeRegistryError> {
+        Ok(())
+    }
 
     fn consume_challenge(&self, _request: &HttpRequest, _challenge: &str) -> bool {
         false
@@ -289,7 +434,7 @@ pub struct DefaultXiaozhiActivationVerifier {
 pub struct FileBackedXiaozhiActivationChallengeRegistry {
     path: PathBuf,
     lock_path: PathBuf,
-    entries: Arc<Mutex<HashMap<ActivationChallengeKey, ActivationChallengeEntry>>>,
+    capacity: usize,
     lock_wait: Duration,
     lock_poll: Duration,
     lock_stale: Duration,
@@ -299,12 +444,24 @@ pub struct FileBackedXiaozhiActivationChallengeRegistry {
 pub struct SqliteXiaozhiActivationChallengeRegistry {
     path: PathBuf,
     db: BlockingSqlitePool,
+    capacity: usize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RedisXiaozhiActivationChallengeRegistry {
     redis_url: String,
     key_prefix: String,
+    capacity: usize,
+}
+
+impl std::fmt::Debug for RedisXiaozhiActivationChallengeRegistry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RedisXiaozhiActivationChallengeRegistry")
+            .field("target", &redis_target_description(&self.redis_url))
+            .field("capacity", &self.capacity)
+            .finish()
+    }
 }
 
 impl FileBackedXiaozhiActivationChallengeRegistry {
@@ -333,11 +490,27 @@ impl FileBackedXiaozhiActivationChallengeRegistry {
         lock_poll: Duration,
         lock_stale: Duration,
     ) -> Self {
-        let entries = load_activation_registry_entries(&path);
+        Self::with_locking_and_capacity(
+            path,
+            lock_wait,
+            lock_poll,
+            lock_stale,
+            activation_registry_capacity_from_env(),
+        )
+    }
+
+    /// Creates a file registry with a capacity clamped to the supported safe range.
+    pub fn with_locking_and_capacity(
+        path: PathBuf,
+        lock_wait: Duration,
+        lock_poll: Duration,
+        lock_stale: Duration,
+        capacity: usize,
+    ) -> Self {
         Self {
             lock_path: activation_registry_lock_path(&path),
             path,
-            entries: Arc::new(Mutex::new(entries)),
+            capacity: normalize_activation_registry_capacity(capacity),
             lock_wait,
             lock_poll,
             lock_stale,
@@ -346,24 +519,24 @@ impl FileBackedXiaozhiActivationChallengeRegistry {
 
     fn with_locked_disk_entries<T>(
         &self,
-        mutate: impl FnOnce(&mut HashMap<ActivationChallengeKey, ActivationChallengeEntry>) -> T,
-    ) -> io::Result<T> {
+        mutate: impl FnOnce(
+            &mut HashMap<ActivationChallengeKey, ActivationChallengeEntry>,
+        ) -> Result<T, XiaozhiActivationChallengeRegistryError>,
+    ) -> Result<T, XiaozhiActivationChallengeRegistryError> {
         with_activation_registry_file_lock(
             &self.lock_path,
             self.lock_wait,
             self.lock_poll,
             self.lock_stale,
             || {
-                let mut entries = load_activation_registry_entries(&self.path);
+                let mut entries = load_activation_registry_entries(&self.path, self.capacity)
+                    .map_err(XiaozhiActivationChallengeRegistryError::from)?;
                 let output = mutate(&mut entries);
-                let records = activation_registry_records(&entries);
-                write_activation_registry_records(&self.path, &records)?;
-                let mut memory_entries = self
-                    .entries
-                    .lock()
-                    .expect("xiaozhi activation challenge registry lock");
-                *memory_entries = entries;
-                Ok(output)
+                let records = activation_registry_records(&entries, self.capacity)
+                    .map_err(XiaozhiActivationChallengeRegistryError::from)?;
+                write_activation_registry_records(&self.path, &records, self.capacity)
+                    .map_err(XiaozhiActivationChallengeRegistryError::from)?;
+                output
             },
         )
     }
@@ -371,11 +544,20 @@ impl FileBackedXiaozhiActivationChallengeRegistry {
 
 impl SqliteXiaozhiActivationChallengeRegistry {
     pub fn try_new(path: PathBuf) -> Result<Self, String> {
+        Self::try_new_with_capacity(path, activation_registry_capacity_from_env())
+    }
+
+    /// Opens a SQLite registry with a capacity clamped to the supported safe range.
+    pub fn try_new_with_capacity(path: PathBuf, capacity: usize) -> Result<Self, String> {
         let db = blocking_sqlite_pool_for_path(&path)?;
-        let registry = Self { path, db };
-        if let Err(error) = registry.ensure_schema() {
+        let registry = Self {
+            path,
+            db,
+            capacity: normalize_activation_registry_capacity(capacity),
+        };
+        if let Err(_error) = registry.ensure_schema() {
             eprintln!(
-                "sdkwork-aiot-device-edge-runtime activation_registry_sqlite_schema_error path={} error={error}",
+                "sdkwork-aiot-device-edge-runtime activation_registry_sqlite_schema_error path={} error=sqlite_schema_error",
                 registry.path.display()
             );
         }
@@ -412,6 +594,15 @@ CREATE TABLE IF NOT EXISTS xiaozhi_activation_challenge_registry(
 
 impl RedisXiaozhiActivationChallengeRegistry {
     pub fn new(redis_url: String, key_prefix: Option<String>) -> Self {
+        Self::with_capacity(
+            redis_url,
+            key_prefix,
+            activation_registry_capacity_from_env(),
+        )
+    }
+
+    /// Creates a Redis registry with a capacity clamped to the supported safe range.
+    pub fn with_capacity(redis_url: String, key_prefix: Option<String>, capacity: usize) -> Self {
         let key_prefix = key_prefix
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
@@ -419,17 +610,26 @@ impl RedisXiaozhiActivationChallengeRegistry {
         Self {
             redis_url,
             key_prefix,
+            capacity: normalize_activation_registry_capacity(capacity),
         }
     }
 
-    fn key_for_request(&self, request: &HttpRequest, challenge: &str) -> String {
+    fn keys_for_request(&self, request: &HttpRequest, challenge: &str) -> (String, String) {
         let key = activation_challenge_key(request, challenge);
-        format!(
-            "{}:{}:{}:{}",
-            self.key_prefix,
-            encode_registry_hex(&key.device_id),
-            encode_registry_hex(&key.client_id),
-            encode_registry_hex(&key.challenge)
+        // A fixed hash tag keeps the challenge and capacity index in one Redis
+        // Cluster slot; the encoded prefix keeps independent registries apart.
+        let namespace = format!(
+            "{{sdkwork-aiot-activation}}:{}",
+            encode_registry_hex(&self.key_prefix)
+        );
+        (
+            format!(
+                "{namespace}:challenge:{}:{}:{}",
+                encode_registry_hex(&key.device_id),
+                encode_registry_hex(&key.client_id),
+                encode_registry_hex(&key.challenge)
+            ),
+            format!("{namespace}:expiry-index"),
         )
     }
 
@@ -437,26 +637,60 @@ impl RedisXiaozhiActivationChallengeRegistry {
         let client = redis::Client::open(self.redis_url.as_str())?;
         client.get_connection()
     }
+
+    fn log_error(&self, operation: &str) {
+        eprintln!(
+            "sdkwork-aiot-device-edge-runtime activation_registry_redis_{operation}_error target={} error=redis_error",
+            redis_target_description(&self.redis_url)
+        );
+    }
 }
 
 impl XiaozhiActivationChallengeRegistry for FileBackedXiaozhiActivationChallengeRegistry {
-    fn register_challenge(&self, request: &HttpRequest, challenge: &str, timeout_ms: u32) {
+    fn register_challenge(
+        &self,
+        request: &HttpRequest,
+        challenge: &str,
+        timeout_ms: u32,
+    ) -> Result<(), XiaozhiActivationChallengeRegistryError> {
         activation_registry_mark_backend(ACTIVATION_REGISTRY_BACKEND_FILE);
         ACTIVATION_REGISTRY_STATS
             .register_total
             .fetch_add(1, Ordering::Relaxed);
         let result = self.with_locked_disk_entries(|entries| {
-            register_challenge_in_entries(entries, request, challenge, timeout_ms)
-        });
-        match result {
-            Ok(pruned) => activation_registry_add_pruned(pruned),
-            Err(error) => {
-                eprintln!(
-                    "sdkwork-aiot-device-edge-runtime activation_registry_register_error path={} error={error}",
-                    self.path.display()
-                );
+            let key = activation_challenge_key(request, challenge);
+            let record_bytes = activation_registry_record_byte_len(
+                &key,
+                current_unix_time_millis().saturating_add(i64::from(timeout_ms)),
+            );
+            if record_bytes > MAX_ACTIVATION_REGISTRY_RECORD_BYTES {
+                return Err(XiaozhiActivationChallengeRegistryError::RecordTooLarge {
+                    max_bytes: MAX_ACTIVATION_REGISTRY_RECORD_BYTES,
+                });
             }
+            let (registered, pruned) = register_challenge_in_entries(
+                entries,
+                request,
+                challenge,
+                timeout_ms,
+                self.capacity,
+            );
+            activation_registry_add_pruned(pruned);
+            if registered {
+                Ok(())
+            } else {
+                Err(XiaozhiActivationChallengeRegistryError::CapacityExceeded {
+                    capacity: self.capacity,
+                })
+            }
+        });
+        if let Err(error) = &result {
+            eprintln!(
+                "sdkwork-aiot-device-edge-runtime activation_registry_register_error path={} error={error}",
+                self.path.display()
+            );
         }
+        result
     }
 
     fn consume_challenge(&self, request: &HttpRequest, challenge: &str) -> bool {
@@ -465,7 +699,7 @@ impl XiaozhiActivationChallengeRegistry for FileBackedXiaozhiActivationChallenge
             .consume_total
             .fetch_add(1, Ordering::Relaxed);
         match self.with_locked_disk_entries(|entries| {
-            consume_challenge_in_entries(entries, request, challenge)
+            Ok(consume_challenge_in_entries(entries, request, challenge))
         }) {
             Ok((consumed, pruned)) => {
                 activation_registry_add_pruned(pruned);
@@ -485,7 +719,12 @@ impl XiaozhiActivationChallengeRegistry for FileBackedXiaozhiActivationChallenge
 }
 
 impl XiaozhiActivationChallengeRegistry for SqliteXiaozhiActivationChallengeRegistry {
-    fn register_challenge(&self, request: &HttpRequest, challenge: &str, timeout_ms: u32) {
+    fn register_challenge(
+        &self,
+        request: &HttpRequest,
+        challenge: &str,
+        timeout_ms: u32,
+    ) -> Result<(), XiaozhiActivationChallengeRegistryError> {
         activation_registry_mark_backend(ACTIVATION_REGISTRY_BACKEND_SQLITE);
         ACTIVATION_REGISTRY_STATS
             .register_total
@@ -493,8 +732,9 @@ impl XiaozhiActivationChallengeRegistry for SqliteXiaozhiActivationChallengeRegi
         let key = self.key_for_request(request, challenge);
         let now = self.current_millis();
         let expires_at_millis = now.saturating_add(i64::from(timeout_ms));
+        let capacity = self.capacity;
 
-        let result: Result<u64, StorageSqliteError> = self.db.with_transaction(|tx| {
+        let result: Result<(bool, u64), StorageSqliteError> = self.db.with_transaction(|tx| {
             Box::pin(async move {
                 let pruned = sqlx::query(
                     "DELETE FROM xiaozhi_activation_challenge_registry WHERE expires_at_millis <= ?1",
@@ -503,7 +743,25 @@ impl XiaozhiActivationChallengeRegistry for SqliteXiaozhiActivationChallengeRegi
                 .execute(&mut **tx)
                 .await?
                 .rows_affected();
+                let trimmed = trim_sqlite_activation_registry(&mut **tx, capacity).await?;
+                let existing = sqlx::query_scalar::<_, i64>(
+                    "SELECT EXISTS(SELECT 1 FROM xiaozhi_activation_challenge_registry
+WHERE device_id=?1 AND client_id=?2 AND challenge=?3)",
+                )
+                .bind(&key.device_id)
+                .bind(&key.client_id)
+                .bind(&key.challenge)
+                .fetch_one(&mut **tx)
+                .await?;
+                let count = sqlx::query_scalar::<_, i64>(
+                    "SELECT COUNT(*) FROM xiaozhi_activation_challenge_registry",
+                )
+                .fetch_one(&mut **tx)
+                .await?;
 
+                if existing == 0 && count >= i64::try_from(capacity).unwrap_or(i64::MAX) {
+                    return Ok((false, pruned.saturating_add(trimmed)));
+                }
                 sqlx::query(
                     "INSERT INTO xiaozhi_activation_challenge_registry(device_id, client_id, challenge, expires_at_millis)
 VALUES(?1, ?2, ?3, ?4)
@@ -516,18 +774,25 @@ DO UPDATE SET expires_at_millis=excluded.expires_at_millis",
                 .bind(expires_at_millis)
                 .execute(&mut **tx)
                 .await?;
-
-                Ok(pruned)
+                Ok((true, pruned.saturating_add(trimmed)))
             })
         });
 
         match result {
-            Ok(pruned) => activation_registry_add_pruned(pruned),
-            Err(error) => {
+            Ok((true, pruned)) => {
+                activation_registry_add_pruned(pruned);
+                Ok(())
+            }
+            Ok((false, pruned)) => {
+                activation_registry_add_pruned(pruned);
+                Err(XiaozhiActivationChallengeRegistryError::CapacityExceeded { capacity })
+            }
+            Err(source) => {
                 eprintln!(
-                    "sdkwork-aiot-device-edge-runtime activation_registry_sqlite_register_error path={} error={error}",
+                    "sdkwork-aiot-device-edge-runtime activation_registry_sqlite_register_error path={} error=sqlite_error",
                     self.path.display()
                 );
+                Err(XiaozhiActivationChallengeRegistryError::Sqlite { source })
             }
         }
     }
@@ -539,6 +804,7 @@ DO UPDATE SET expires_at_millis=excluded.expires_at_millis",
             .fetch_add(1, Ordering::Relaxed);
         let key = self.key_for_request(request, challenge);
         let now = self.current_millis();
+        let capacity = self.capacity;
 
         let result: Result<(u64, bool), StorageSqliteError> = self.db.with_transaction(|tx| {
             Box::pin(async move {
@@ -549,7 +815,7 @@ DO UPDATE SET expires_at_millis=excluded.expires_at_millis",
                 .execute(&mut **tx)
                 .await?
                 .rows_affected();
-
+                let trimmed = trim_sqlite_activation_registry(&mut **tx, capacity).await?;
                 let deleted = sqlx::query(
                     "DELETE FROM xiaozhi_activation_challenge_registry
 WHERE device_id=?1 AND client_id=?2 AND challenge=?3 AND expires_at_millis > ?4",
@@ -563,7 +829,7 @@ WHERE device_id=?1 AND client_id=?2 AND challenge=?3 AND expires_at_millis > ?4"
                 .rows_affected()
                     > 0;
 
-                Ok((pruned, deleted))
+                Ok((pruned.saturating_add(trimmed), deleted))
             })
         });
 
@@ -573,9 +839,9 @@ WHERE device_id=?1 AND client_id=?2 AND challenge=?3 AND expires_at_millis > ?4"
                 activation_registry_record_consume_outcome(deleted);
                 deleted
             }
-            Err(error) => {
+            Err(_) => {
                 eprintln!(
-                    "sdkwork-aiot-device-edge-runtime activation_registry_sqlite_consume_error path={} error={error}",
+                    "sdkwork-aiot-device-edge-runtime activation_registry_sqlite_consume_error path={} error=sqlite_error",
                     self.path.display()
                 );
                 activation_registry_record_consume_outcome(false);
@@ -585,34 +851,89 @@ WHERE device_id=?1 AND client_id=?2 AND challenge=?3 AND expires_at_millis > ?4"
     }
 }
 
+async fn trim_sqlite_activation_registry(
+    connection: &mut sqlx::SqliteConnection,
+    capacity: usize,
+) -> Result<u64, StorageSqliteError> {
+    Ok(sqlx::query(
+        "DELETE FROM xiaozhi_activation_challenge_registry WHERE rowid IN (
+SELECT rowid FROM xiaozhi_activation_challenge_registry
+ORDER BY expires_at_millis ASC, device_id ASC, client_id ASC, challenge ASC
+LIMIT -1 OFFSET ?1)",
+    )
+    .bind(i64::try_from(capacity).unwrap_or(i64::MAX))
+    .execute(connection)
+    .await?
+    .rows_affected())
+}
+
+const REDIS_REGISTER_SCRIPT: &str = r#"
+local expired = redis.call("ZRANGEBYSCORE", KEYS[2], "-inf", ARGV[3], "LIMIT", 0, ARGV[4])
+local pruned = 0
+for _, challenge_key in ipairs(expired) do
+    redis.call("ZREM", KEYS[2], challenge_key)
+    redis.call("DEL", challenge_key)
+    pruned = pruned + 1
+end
+local existing = redis.call("ZSCORE", KEYS[2], KEYS[1])
+if not existing and redis.call("ZCARD", KEYS[2]) >= tonumber(ARGV[4]) then
+    return {0, pruned}
+end
+redis.call("PSETEX", KEYS[1], ARGV[1], "1")
+redis.call("ZADD", KEYS[2], ARGV[2], KEYS[1])
+return {1, pruned}"#;
+
+const REDIS_CONSUME_SCRIPT: &str = r#"
+local expires_at = redis.call("ZSCORE", KEYS[2], KEYS[1])
+if expires_at and tonumber(expires_at) <= tonumber(ARGV[1]) then
+    redis.call("ZREM", KEYS[2], KEYS[1])
+    redis.call("DEL", KEYS[1])
+    return {0, 1}
+end
+redis.call("ZREM", KEYS[2], KEYS[1])
+if redis.call("EXISTS", KEYS[1]) == 1 then
+    redis.call("DEL", KEYS[1])
+    return {1, 0}
+end
+return {0, 0}"#;
+
 impl XiaozhiActivationChallengeRegistry for RedisXiaozhiActivationChallengeRegistry {
-    fn register_challenge(&self, request: &HttpRequest, challenge: &str, timeout_ms: u32) {
+    fn register_challenge(
+        &self,
+        request: &HttpRequest,
+        challenge: &str,
+        timeout_ms: u32,
+    ) -> Result<(), XiaozhiActivationChallengeRegistryError> {
         activation_registry_mark_backend(ACTIVATION_REGISTRY_BACKEND_REDIS);
         ACTIVATION_REGISTRY_STATS
             .register_total
             .fetch_add(1, Ordering::Relaxed);
-        let key = self.key_for_request(request, challenge);
-        let ttl_millis = u64::from(timeout_ms).max(1);
-        let mut conn = match self.open_connection() {
-            Ok(conn) => conn,
-            Err(error) => {
-                eprintln!(
-                    "sdkwork-aiot-device-edge-runtime activation_registry_redis_connect_error url={} error={error}",
-                    self.redis_url
-                );
-                return;
-            }
-        };
-        let result = redis::cmd("PSETEX")
-            .arg(&key)
-            .arg(ttl_millis)
-            .arg("1")
-            .query::<String>(&mut conn);
-        if let Err(error) = result {
-            eprintln!(
-                "sdkwork-aiot-device-edge-runtime activation_registry_redis_register_error url={} key={} error={error}",
-                self.redis_url, key
-            );
+        let (key, index_key) = self.keys_for_request(request, challenge);
+        let mut conn = self.open_connection().map_err(|source| {
+            self.log_error("connect");
+            XiaozhiActivationChallengeRegistryError::Redis { source }
+        })?;
+        let now = current_unix_time_millis();
+        let response = redis::Script::new(REDIS_REGISTER_SCRIPT)
+            .key(&key)
+            .key(&index_key)
+            .arg(u64::from(timeout_ms).max(1))
+            .arg(now.saturating_add(i64::from(timeout_ms)))
+            .arg(now)
+            .arg(self.capacity)
+            .invoke::<Vec<u64>>(&mut conn)
+            .map_err(|source| {
+                self.log_error("register");
+                XiaozhiActivationChallengeRegistryError::Redis { source }
+            })?;
+        let registered = response.first().copied().unwrap_or(0) > 0;
+        activation_registry_add_pruned(response.get(1).copied().unwrap_or(0));
+        if registered {
+            Ok(())
+        } else {
+            Err(XiaozhiActivationChallengeRegistryError::CapacityExceeded {
+                capacity: self.capacity,
+            })
         }
     }
 
@@ -621,39 +942,32 @@ impl XiaozhiActivationChallengeRegistry for RedisXiaozhiActivationChallengeRegis
         ACTIVATION_REGISTRY_STATS
             .consume_total
             .fetch_add(1, Ordering::Relaxed);
-        let key = self.key_for_request(request, challenge);
+        let (key, index_key) = self.keys_for_request(request, challenge);
         let mut conn = match self.open_connection() {
             Ok(conn) => conn,
-            Err(error) => {
-                eprintln!(
-                    "sdkwork-aiot-device-edge-runtime activation_registry_redis_connect_error url={} error={error}",
-                    self.redis_url
-                );
+            Err(_) => {
+                self.log_error("connect");
                 activation_registry_record_consume_outcome(false);
                 return false;
             }
         };
-
-        let script = redis::Script::new(
-            r#"if redis.call("EXISTS", KEYS[1]) == 1 then
-return redis.call("DEL", KEYS[1])
-else
-return 0
-end"#,
-        );
-        let deleted = match script.key(&key).invoke::<u64>(&mut conn) {
-            Ok(value) => value > 0,
-            Err(error) => {
-                eprintln!(
-                    "sdkwork-aiot-device-edge-runtime activation_registry_redis_consume_error url={} key={} error={error}",
-                    self.redis_url, key
-                );
+        let response = match redis::Script::new(REDIS_CONSUME_SCRIPT)
+            .key(&key)
+            .key(&index_key)
+            .arg(current_unix_time_millis())
+            .invoke::<Vec<u64>>(&mut conn)
+        {
+            Ok(response) => response,
+            Err(_) => {
+                self.log_error("consume");
                 activation_registry_record_consume_outcome(false);
                 return false;
             }
         };
-        activation_registry_record_consume_outcome(deleted);
-        deleted
+        let consumed = response.first().copied().unwrap_or(0) > 0;
+        activation_registry_add_pruned(response.get(1).copied().unwrap_or(0));
+        activation_registry_record_consume_outcome(consumed);
+        consumed
     }
 }
 
@@ -681,6 +995,17 @@ impl XiaozhiActivationVerifier for DefaultXiaozhiActivationVerifier {
 
 pub trait XiaozhiOtaProfileProvider: Send + Sync {
     fn enrich(&self, request: &HttpRequest, metadata: XiaozhiOtaMetadata) -> XiaozhiOtaMetadata;
+
+    /// Enriches OTA metadata with tenant/organization scope resolved from authentication.
+    /// Implementations that query scoped storage must override this method.
+    fn enrich_scoped(
+        &self,
+        request: &HttpRequest,
+        metadata: XiaozhiOtaMetadata,
+        _association: Option<&AiotStorageAssociation>,
+    ) -> XiaozhiOtaMetadata {
+        self.enrich(request, metadata)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -752,15 +1077,24 @@ impl RolloutAwareXiaozhiOtaProfileProvider {
 
 impl XiaozhiOtaProfileProvider for RolloutAwareXiaozhiOtaProfileProvider {
     fn enrich(&self, request: &HttpRequest, metadata: XiaozhiOtaMetadata) -> XiaozhiOtaMetadata {
+        self.fallback.enrich(request, metadata)
+    }
+
+    fn enrich_scoped(
+        &self,
+        request: &HttpRequest,
+        metadata: XiaozhiOtaMetadata,
+        association: Option<&AiotStorageAssociation>,
+    ) -> XiaozhiOtaMetadata {
         let metadata = self.fallback.enrich(request, metadata);
+        let (Some(association), Some(catalog)) = (association, self.catalog.as_ref()) else {
+            return metadata;
+        };
         let device_id = request.header(DEVICE_ID_HEADER).unwrap_or_default().trim();
         if device_id.is_empty() {
             return metadata;
         }
-        let Some(catalog) = self.catalog.as_ref() else {
-            return metadata;
-        };
-        let Some(hint) = catalog.resolve_for_device(device_id) else {
+        let Some(hint) = catalog.resolve_for_device_in_scope(association, device_id) else {
             return metadata;
         };
         metadata.with_firmware(hint.version, hint.url, hint.force != 0)
@@ -1511,7 +1845,9 @@ fn finalize_protocol_ingest(
         return;
     };
 
-    if let Err(error) = catalog.mark_offered_deployment_completed_for_device(device_id) {
+    if let Err(error) = catalog
+        .mark_offered_deployment_completed_for_device_in_scope(&command.association, device_id)
+    {
         if !matches!(error, PersistedEntityError::NotFound) {
             eprintln!(
                 "sdkwork-aiot-device-edge-runtime firmware_deployment_complete_error device_id={device_id} error={error:?}"
@@ -1548,16 +1884,15 @@ pub fn standard_device_edge_server_and_session_options(
 ) -> Result<(TransportServer, XiaozhiSessionOptions), TransportError> {
     let challenge_registry: Arc<dyn XiaozhiActivationChallengeRegistry> =
         activation_challenge_registry_from_env();
-    let mcp_tool_provider: Arc<dyn XiaozhiSimulatorMcpToolProvider> =
-        Arc::new(DefaultXiaozhiSimulatorMcpToolProvider::from_env());
-    standard_device_edge_server_and_session_options_with_plugins_activation_registry_and_mcp_tools(
+    let server = build_standard_device_edge_transport_server(
         Arc::new(RolloutAwareXiaozhiOtaProfileProvider::from_env()),
         Arc::new(DefaultXiaozhiActivationVerifier::with_challenge_registry(
             Arc::clone(&challenge_registry),
         )),
         challenge_registry,
-        mcp_tool_provider,
-    )
+    )?;
+    let session_options = XiaozhiSessionOptions::from_env();
+    Ok((server, session_options))
 }
 
 pub fn standard_device_edge_server_with_plugins(
@@ -1703,34 +2038,48 @@ pub fn xiaozhi_ota_http_handler_full(
         ),
     );
 
-    let mut metadata = match resolve_ota_websocket_token(request, credential_repository) {
-        OtaWebsocketTokenResolution::Token(token) => server_time.with_websocket(
-            format!("{ws_scheme}://{host}{XIAOZHI_WS_PATH}"),
-            token,
-            version,
-        ),
-        OtaWebsocketTokenResolution::ProvisioningRequired => server_time.with_activation_challenge(
-            env_string(ENV_XIAOZHI_ACTIVATION_MESSAGE)
-                .unwrap_or_else(|| DEFAULT_ACTIVATION_MESSAGE.to_string()),
-            generate_ota_provisioning_challenge(request),
-            env_u32(
-                ENV_XIAOZHI_ACTIVATION_TIMEOUT_MS,
-                DEFAULT_ACTIVATION_TIMEOUT_MS,
+    let (mut metadata, ota_association) =
+        match resolve_ota_websocket_token(request, credential_repository) {
+            OtaWebsocketTokenResolution::Token(token, association) => (
+                server_time.with_websocket(
+                    format!("{ws_scheme}://{host}{XIAOZHI_WS_PATH}"),
+                    token,
+                    version,
+                ),
+                association,
             ),
-        ),
-        OtaWebsocketTokenResolution::Unauthorized => {
-            return problem_response(HttpStatus::Unauthorized, "iot.xiaozhi.ota.unauthorized");
-        }
-        OtaWebsocketTokenResolution::LegacyNotConfigured => {
-            return problem_response(
-                HttpStatus::ServiceUnavailable,
-                "iot.xiaozhi.ota.token_not_configured",
-            );
-        }
-    };
+            OtaWebsocketTokenResolution::ProvisioningRequired => (
+                server_time.with_activation_challenge(
+                    env_string(ENV_XIAOZHI_ACTIVATION_MESSAGE)
+                        .unwrap_or_else(|| DEFAULT_ACTIVATION_MESSAGE.to_string()),
+                    generate_ota_provisioning_challenge(request),
+                    env_u32(
+                        ENV_XIAOZHI_ACTIVATION_TIMEOUT_MS,
+                        DEFAULT_ACTIVATION_TIMEOUT_MS,
+                    ),
+                ),
+                None,
+            ),
+            OtaWebsocketTokenResolution::Unauthorized => {
+                return problem_response(HttpStatus::Unauthorized, "iot.xiaozhi.ota.unauthorized");
+            }
+            OtaWebsocketTokenResolution::LegacyNotConfigured => {
+                return problem_response(
+                    HttpStatus::ServiceUnavailable,
+                    "iot.xiaozhi.ota.token_not_configured",
+                );
+            }
+        };
 
-    metadata = provider.enrich(request, metadata);
-    register_activation_challenge_if_present(challenge_registry, request, &metadata);
+    metadata = provider.enrich_scoped(request, metadata, ota_association.as_ref());
+    if let Err(_error) =
+        register_activation_challenge_if_present(challenge_registry, request, &metadata)
+    {
+        return problem_response(
+            HttpStatus::ServiceUnavailable,
+            "iot.xiaozhi.ota.activation_registry_unavailable",
+        );
+    }
 
     HttpResponse::new(HttpStatus::Ok)
         .with_header("content-type", "application/json")
@@ -3000,7 +3349,7 @@ fn configured_device_token() -> Option<String> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum OtaWebsocketTokenResolution {
-    Token(String),
+    Token(String, Option<AiotStorageAssociation>),
     ProvisioningRequired,
     Unauthorized,
     LegacyNotConfigured,
@@ -3011,9 +3360,10 @@ fn resolve_ota_websocket_token(
     credential_repository: Option<&SqlxCredentialRepository>,
 ) -> OtaWebsocketTokenResolution {
     if dev_mode_enabled() {
-        return configured_device_token()
-            .map(OtaWebsocketTokenResolution::Token)
-            .unwrap_or(OtaWebsocketTokenResolution::LegacyNotConfigured);
+        return match configured_device_token() {
+            Some(token) => OtaWebsocketTokenResolution::Token(token, None),
+            None => OtaWebsocketTokenResolution::LegacyNotConfigured,
+        };
     }
 
     if let Some(repository) = credential_repository {
@@ -3022,11 +3372,10 @@ fn resolve_ota_websocket_token(
         };
 
         if let Some(bearer) = extract_device_token(request) {
-            if repository
-                .resolve_association_for_bearer_token(&device_id, &bearer)
-                .is_some()
+            if let Some(association) =
+                repository.resolve_association_for_bearer_token(&device_id, &bearer)
             {
-                return OtaWebsocketTokenResolution::Token(bearer);
+                return OtaWebsocketTokenResolution::Token(bearer, Some(association));
             }
             return OtaWebsocketTokenResolution::Unauthorized;
         }
@@ -3037,9 +3386,10 @@ fn resolve_ota_websocket_token(
         return OtaWebsocketTokenResolution::ProvisioningRequired;
     }
 
-    env_string(ENV_XIAOZHI_DEVICE_TOKEN)
-        .map(OtaWebsocketTokenResolution::Token)
-        .unwrap_or(OtaWebsocketTokenResolution::LegacyNotConfigured)
+    match env_string(ENV_XIAOZHI_DEVICE_TOKEN) {
+        Some(token) => OtaWebsocketTokenResolution::Token(token, None),
+        None => OtaWebsocketTokenResolution::LegacyNotConfigured,
+    }
 }
 
 fn generate_ota_provisioning_challenge(request: &HttpRequest) -> String {
@@ -4034,19 +4384,100 @@ fn is_json_boolean_literal(value: &str) -> bool {
     trimmed == "true" || trimmed == "false"
 }
 
+fn normalize_activation_registry_capacity(capacity: usize) -> usize {
+    capacity.clamp(1, MAX_ACTIVATION_REGISTRY_CAPACITY)
+}
+
+fn activation_registry_capacity_from_env() -> usize {
+    std::env::var(ENV_XIAOZHI_ACTIVATION_REGISTRY_CAPACITY)
+        .ok()
+        .and_then(|value| parse_activation_registry_capacity(&value))
+        .unwrap_or(DEFAULT_ACTIVATION_REGISTRY_CAPACITY)
+}
+
+fn parse_activation_registry_capacity(value: &str) -> Option<usize> {
+    let capacity = value.trim().parse::<u64>().ok()?;
+    Some(normalize_activation_registry_capacity(
+        usize::try_from(capacity).unwrap_or(MAX_ACTIVATION_REGISTRY_CAPACITY),
+    ))
+}
+
+fn redis_target_description(redis_url: &str) -> String {
+    let Some((scheme, remainder)) = redis_url.split_once("://") else {
+        return "redacted".to_string();
+    };
+    if scheme.is_empty()
+        || scheme.len() > 32
+        || !scheme
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+    {
+        return "redacted".to_string();
+    }
+    let authority = remainder.split(['/', '?', '#']).next().unwrap_or_default();
+    let userinfo_separators = authority.matches('@').count();
+    if userinfo_separators > 1 || (userinfo_separators == 0 && remainder.contains('@')) {
+        return format!("{scheme}://redacted");
+    }
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    let (host, port) = if let Some(rest) = host_port.strip_prefix('[') {
+        let Some((host, suffix)) = rest.split_once(']') else {
+            return format!("{scheme}://redacted");
+        };
+        let port = suffix
+            .strip_prefix(':')
+            .and_then(|value| value.parse::<u16>().ok());
+        (host, port)
+    } else if host_port.matches(':').count() == 1 {
+        match host_port.rsplit_once(':') {
+            Some((host, port)) => match port.parse::<u16>() {
+                Ok(port) => (host, Some(port)),
+                Err(_) => return format!("{scheme}://redacted"),
+            },
+            None => (host_port, None),
+        }
+    } else {
+        (host_port, None)
+    };
+    if host.is_empty()
+        || host.len() > 255
+        || !host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b':'))
+    {
+        return format!("{scheme}://redacted");
+    }
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    match port {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None if scheme.eq_ignore_ascii_case("redis") => format!("{scheme}://{host}:6379"),
+        None if scheme.eq_ignore_ascii_case("rediss") => format!("{scheme}://{host}:6379"),
+        None => format!("{scheme}://{host}"),
+    }
+}
+
 fn register_challenge_in_entries(
     entries: &mut HashMap<ActivationChallengeKey, ActivationChallengeEntry>,
     request: &HttpRequest,
     challenge: &str,
     timeout_ms: u32,
-) -> u64 {
+    capacity: usize,
+) -> (bool, u64) {
     let now = current_unix_time_millis();
     let expires_at_millis = now.saturating_add(i64::from(timeout_ms));
     let key = activation_challenge_key(request, challenge);
-    entries.insert(key, ActivationChallengeEntry { expires_at_millis });
     let before_retain = entries.len();
     entries.retain(|_, entry| now < entry.expires_at_millis);
-    before_retain.saturating_sub(entries.len()) as u64
+    let pruned = before_retain.saturating_sub(entries.len()) as u64;
+    if entries.len() >= capacity && !entries.contains_key(&key) {
+        return (false, pruned);
+    }
+    entries.insert(key, ActivationChallengeEntry { expires_at_millis });
+    (true, pruned)
 }
 
 fn consume_challenge_in_entries(
@@ -4070,9 +4501,29 @@ fn consume_challenge_in_entries(
     (true, pruned)
 }
 
+fn activation_registry_record_byte_len(
+    key: &ActivationChallengeKey,
+    expires_at_millis: i64,
+) -> usize {
+    expires_at_millis
+        .to_string()
+        .len()
+        .saturating_add(4)
+        .saturating_add(key.device_id.len().saturating_mul(2))
+        .saturating_add(key.client_id.len().saturating_mul(2))
+        .saturating_add(key.challenge.len().saturating_mul(2))
+}
+
 fn activation_registry_records(
     entries: &HashMap<ActivationChallengeKey, ActivationChallengeEntry>,
-) -> Vec<ActivationRegistryRecord> {
+    capacity: usize,
+) -> io::Result<Vec<ActivationRegistryRecord>> {
+    if entries.len() > capacity {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "activation registry exceeds configured capacity",
+        ));
+    }
     let mut records = entries
         .iter()
         .map(|(key, entry)| ActivationRegistryRecord {
@@ -4094,18 +4545,52 @@ fn activation_registry_records(
                 right.entry.expires_at_millis,
             ))
     });
-    records
+    if records.iter().any(|record| {
+        activation_registry_record_byte_len(&record.key, record.entry.expires_at_millis)
+            > MAX_ACTIVATION_REGISTRY_RECORD_BYTES
+    }) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "activation registry record exceeds bounded size",
+        ));
+    }
+    Ok(records)
 }
 
 fn load_activation_registry_entries(
     path: &Path,
-) -> HashMap<ActivationChallengeKey, ActivationChallengeEntry> {
-    let mut entries = HashMap::new();
-    let Ok(raw) = fs::read_to_string(path) else {
-        return entries;
+    capacity: usize,
+) -> io::Result<HashMap<ActivationChallengeKey, ActivationChallengeEntry>> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(error) => return Err(error),
     };
+    let mut entries = HashMap::new();
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
     let now = current_unix_time_millis();
-    for line in raw.lines().map(str::trim).filter(|line| !line.is_empty()) {
+    loop {
+        line.clear();
+        let read = (&mut reader)
+            .take(MAX_ACTIVATION_REGISTRY_RECORD_BYTES as u64 + 1)
+            .read_until(b'\n', &mut line)?;
+        if read == 0 {
+            break;
+        }
+        if line.len() > MAX_ACTIVATION_REGISTRY_RECORD_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "activation registry record exceeds bounded size",
+            ));
+        }
+        let Some(line) = std::str::from_utf8(&line)
+            .ok()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+        else {
+            continue;
+        };
         let mut parts = line.split('\t');
         let Some(expires_raw) = parts.next() else {
             continue;
@@ -4140,31 +4625,42 @@ fn load_activation_registry_entries(
             challenge,
         };
         entries.insert(key, ActivationChallengeEntry { expires_at_millis });
+        if entries.len() >= capacity {
+            break;
+        }
     }
-    entries
+    Ok(entries)
 }
 
 fn write_activation_registry_records(
     path: &Path,
     records: &[ActivationRegistryRecord],
-) -> std::io::Result<()> {
+    capacity: usize,
+) -> io::Result<()> {
+    if records.len() > capacity {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "activation registry exceeds configured capacity",
+        ));
+    }
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
         }
     }
-    let mut out = String::new();
+    let file = fs::File::create(path)?;
+    let mut writer = BufWriter::new(file);
     for record in records {
-        out.push_str(&record.entry.expires_at_millis.to_string());
-        out.push('\t');
-        out.push_str(&encode_registry_hex(&record.key.device_id));
-        out.push('\t');
-        out.push_str(&encode_registry_hex(&record.key.client_id));
-        out.push('\t');
-        out.push_str(&encode_registry_hex(&record.key.challenge));
-        out.push('\n');
+        writer.write_all(record.entry.expires_at_millis.to_string().as_bytes())?;
+        writer.write_all(b"\t")?;
+        writer.write_all(encode_registry_hex(&record.key.device_id).as_bytes())?;
+        writer.write_all(b"\t")?;
+        writer.write_all(encode_registry_hex(&record.key.client_id).as_bytes())?;
+        writer.write_all(b"\t")?;
+        writer.write_all(encode_registry_hex(&record.key.challenge).as_bytes())?;
+        writer.write_all(b"\n")?;
     }
-    fs::write(path, out)
+    writer.flush()
 }
 
 struct ActivationRegistryFileLockGuard {
@@ -4177,13 +4673,16 @@ impl Drop for ActivationRegistryFileLockGuard {
     }
 }
 
-fn with_activation_registry_file_lock<T>(
+fn with_activation_registry_file_lock<T, E>(
     lock_path: &Path,
     wait_timeout: Duration,
     poll_interval: Duration,
     stale_after: Duration,
-    action: impl FnOnce() -> io::Result<T>,
-) -> io::Result<T> {
+    action: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E>
+where
+    E: From<io::Error>,
+{
     if let Some(parent) = lock_path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
@@ -4219,11 +4718,12 @@ fn with_activation_registry_file_lock<T>(
                             lock_path.display(),
                             duration_millis_u64(wait_timeout)
                         ),
-                    ));
+                    )
+                    .into());
                 }
                 std::thread::sleep(poll_interval);
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     }
 }
@@ -4350,15 +4850,15 @@ fn register_activation_challenge_if_present(
     challenge_registry: &dyn XiaozhiActivationChallengeRegistry,
     request: &HttpRequest,
     metadata: &XiaozhiOtaMetadata,
-) {
+) -> Result<(), XiaozhiActivationChallengeRegistryError> {
     let Some(activation) = metadata.activation.as_ref() else {
-        return;
+        return Ok(());
     };
     let Some(challenge) = activation.challenge.as_deref() else {
-        return;
+        return Ok(());
     };
 
-    challenge_registry.register_challenge(request, challenge, activation.timeout_ms);
+    challenge_registry.register_challenge(request, challenge, activation.timeout_ms)
 }
 
 fn activation_challenge_key(request: &HttpRequest, challenge: &str) -> ActivationChallengeKey {
@@ -4911,7 +5411,9 @@ mod tests {
             .with_header("device-id", "device-01")
             .with_header("client-id", "client-01");
 
-        registry.register_challenge(&request, "challenge-01", 60_000);
+        registry
+            .register_challenge(&request, "challenge-01", 60_000)
+            .expect("register file challenge");
         assert!(registry.consume_challenge(&request, "challenge-01"));
         assert!(!registry.consume_challenge(&request, "challenge-01"));
 
@@ -4927,7 +5429,9 @@ mod tests {
             .with_header("client-id", "client-02");
 
         let registry = FileBackedXiaozhiActivationChallengeRegistry::new(path.clone());
-        registry.register_challenge(&request, "challenge-02", 60_000);
+        registry
+            .register_challenge(&request, "challenge-02", 60_000)
+            .expect("register reloaded file challenge");
         drop(registry);
 
         let reloaded = FileBackedXiaozhiActivationChallengeRegistry::new(path.clone());
@@ -5008,8 +5512,12 @@ mod tests {
             Duration::from_millis(2_000),
         );
 
-        registry_a.register_challenge(&request_a, "challenge-shared", 60_000);
-        registry_b.register_challenge(&request_b, "challenge-shared", 60_000);
+        registry_a
+            .register_challenge(&request_a, "challenge-shared", 60_000)
+            .expect("register first challenge");
+        registry_b
+            .register_challenge(&request_b, "challenge-shared", 60_000)
+            .expect("register second challenge");
 
         assert!(registry_a.consume_challenge(&request_a, "challenge-shared"));
         assert!(registry_b.consume_challenge(&request_b, "challenge-shared"));
@@ -5029,7 +5537,9 @@ mod tests {
             .with_header("device-id", "device-sqlite-01")
             .with_header("client-id", "client-sqlite-01");
 
-        registry.register_challenge(&request, "challenge-sqlite-01", 60_000);
+        registry
+            .register_challenge(&request, "challenge-sqlite-01", 60_000)
+            .expect("register sqlite challenge");
         assert!(registry.consume_challenge(&request, "challenge-sqlite-01"));
         assert!(!registry.consume_challenge(&request, "challenge-sqlite-01"));
 
@@ -5045,7 +5555,9 @@ mod tests {
             .with_header("client-id", "client-sqlite-02");
 
         let registry = SqliteXiaozhiActivationChallengeRegistry::new(path.clone());
-        registry.register_challenge(&request, "challenge-sqlite-02", 60_000);
+        registry
+            .register_challenge(&request, "challenge-sqlite-02", 60_000)
+            .expect("register reloaded sqlite challenge");
         drop(registry);
 
         let reloaded = SqliteXiaozhiActivationChallengeRegistry::new(path.clone());
@@ -5069,8 +5581,12 @@ mod tests {
         let registry_a = SqliteXiaozhiActivationChallengeRegistry::new(path.clone());
         let registry_b = SqliteXiaozhiActivationChallengeRegistry::new(path.clone());
 
-        registry_a.register_challenge(&request_a, "challenge-shared", 60_000);
-        registry_b.register_challenge(&request_b, "challenge-shared", 60_000);
+        registry_a
+            .register_challenge(&request_a, "challenge-shared", 60_000)
+            .expect("register first challenge");
+        registry_b
+            .register_challenge(&request_b, "challenge-shared", 60_000)
+            .expect("register second challenge");
 
         assert!(registry_a.consume_challenge(&request_a, "challenge-shared"));
         assert!(registry_b.consume_challenge(&request_b, "challenge-shared"));
@@ -5089,10 +5605,426 @@ mod tests {
             .with_header("client-id", "client-sqlite-exp");
 
         let registry = SqliteXiaozhiActivationChallengeRegistry::new(path.clone());
-        registry.register_challenge(&request, "challenge-expired", 0);
+        registry
+            .register_challenge(&request, "challenge-expired", 0)
+            .expect("register expired sqlite challenge");
         assert!(!registry.consume_challenge(&request, "challenge-expired"));
 
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn activation_registry_capacity_configuration_is_clamped() {
+        assert_eq!(
+            parse_activation_registry_capacity("0"),
+            Some(1),
+            "zero must not disable the bound"
+        );
+        assert_eq!(parse_activation_registry_capacity("42"), Some(42));
+        assert_eq!(
+            parse_activation_registry_capacity("999999999999999999"),
+            Some(MAX_ACTIVATION_REGISTRY_CAPACITY)
+        );
+        assert_eq!(parse_activation_registry_capacity("invalid"), None);
+        assert_eq!(DEFAULT_ACTIVATION_REGISTRY_CAPACITY, 10_000);
+        assert_eq!(MAX_ACTIVATION_REGISTRY_CAPACITY, 100_000);
+    }
+
+    #[test]
+    fn in_memory_activation_registry_enforces_capacity_and_allows_refresh() {
+        let _lock = lock_activation_registry_stats_for_test();
+        let registry = InMemoryXiaozhiActivationChallengeRegistry::with_capacity(2);
+        let request_a = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-a")
+            .with_header("client-id", "client-a");
+        let request_b = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-b")
+            .with_header("client-id", "client-b");
+        let request_c = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-c")
+            .with_header("client-id", "client-c");
+
+        registry
+            .register_challenge(&request_a, "challenge-a", 60_000)
+            .expect("register a");
+        registry
+            .register_challenge(&request_b, "challenge-b", 60_000)
+            .expect("register b");
+        registry
+            .register_challenge(&request_a, "challenge-a", 60_000)
+            .expect("refresh a at capacity");
+        let error = registry
+            .register_challenge(&request_c, "challenge-c", 60_000)
+            .expect_err("reject c at capacity");
+        assert!(matches!(
+            error,
+            XiaozhiActivationChallengeRegistryError::CapacityExceeded { capacity: 2 }
+        ));
+        assert!(registry.consume_challenge(&request_b, "challenge-b"));
+        registry
+            .register_challenge(&request_c, "challenge-c", 60_000)
+            .expect("register c after consumption");
+        assert!(registry.consume_challenge(&request_a, "challenge-a"));
+        assert!(registry.consume_challenge(&request_c, "challenge-c"));
+    }
+
+    #[test]
+    fn in_memory_activation_registry_prunes_expired_entries_before_capacity_check() {
+        let _lock = lock_activation_registry_stats_for_test();
+        let registry = InMemoryXiaozhiActivationChallengeRegistry::with_capacity(1);
+        let expired_request = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-expired")
+            .with_header("client-id", "client-expired");
+        let live_request = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-live")
+            .with_header("client-id", "client-live");
+
+        registry
+            .register_challenge(&expired_request, "expired", 0)
+            .expect("register immediately expired challenge");
+        registry
+            .register_challenge(&live_request, "live", 60_000)
+            .expect("expired challenge frees capacity");
+        assert!(!registry.consume_challenge(&expired_request, "expired"));
+        assert!(registry.consume_challenge(&live_request, "live"));
+    }
+
+    #[test]
+    fn in_memory_activation_registry_lock_poisoning_fails_closed() {
+        let _lock = lock_activation_registry_stats_for_test();
+        let registry = InMemoryXiaozhiActivationChallengeRegistry::with_capacity(1);
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = registry
+                .entries
+                .lock()
+                .expect("lock registry for poison test");
+            panic!("intentional activation registry poison");
+        }));
+        assert!(poisoned.is_err());
+        let request = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-poison")
+            .with_header("client-id", "client-poison");
+
+        let error = registry
+            .register_challenge(&request, "challenge-poison", 60_000)
+            .expect_err("poisoned registration must fail");
+        assert!(matches!(
+            error,
+            XiaozhiActivationChallengeRegistryError::LockPoisoned
+        ));
+        assert!(!registry.consume_challenge(&request, "challenge-poison"));
+    }
+
+    #[test]
+    fn file_activation_registry_enforces_capacity_and_bounded_serialization() {
+        let _lock = lock_activation_registry_stats_for_test();
+        let path = unique_test_file_path("activation-registry-capacity");
+        let registry = FileBackedXiaozhiActivationChallengeRegistry::with_locking_and_capacity(
+            path.clone(),
+            Duration::from_millis(500),
+            Duration::from_millis(5),
+            Duration::from_millis(2_000),
+            2,
+        );
+        let request_a = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-a")
+            .with_header("client-id", "client-a");
+        let request_b = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-b")
+            .with_header("client-id", "client-b");
+        let request_c = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-c")
+            .with_header("client-id", "client-c");
+
+        registry
+            .register_challenge(&request_a, "challenge-a", 60_000)
+            .expect("register file a");
+        registry
+            .register_challenge(&request_b, "challenge-b", 60_000)
+            .expect("register file b");
+        let error = registry
+            .register_challenge(&request_c, "challenge-c", 60_000)
+            .expect_err("reject file c at capacity");
+        assert!(matches!(
+            error,
+            XiaozhiActivationChallengeRegistryError::CapacityExceeded { capacity: 2 }
+        ));
+        let contents = fs::read_to_string(&path).expect("read bounded registry file");
+        assert_eq!(contents.lines().count(), 2);
+        registry
+            .register_challenge(&request_a, "challenge-a", 60_000)
+            .expect("refresh file a at capacity");
+        assert!(registry.consume_challenge(&request_b, "challenge-b"));
+        registry
+            .register_challenge(&request_c, "challenge-c", 60_000)
+            .expect("register file c after consumption");
+
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(activation_registry_lock_path(&path));
+    }
+
+    #[test]
+    fn file_activation_registry_write_failure_prevents_success_and_consume() {
+        let _lock = lock_activation_registry_stats_for_test();
+        let path = unique_test_file_path("activation-registry-write-failure");
+        let registry = FileBackedXiaozhiActivationChallengeRegistry::with_locking_and_capacity(
+            path.clone(),
+            Duration::from_millis(500),
+            Duration::from_millis(5),
+            Duration::from_millis(2_000),
+            2,
+        );
+        let request_a = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-a")
+            .with_header("client-id", "client-a");
+        let request_b = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-b")
+            .with_header("client-id", "client-b");
+        registry
+            .register_challenge(&request_a, "challenge-a", 60_000)
+            .expect("register challenge before write failure");
+        let mut permissions = fs::metadata(&path)
+            .expect("registry metadata")
+            .permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions.clone()).expect("make registry read-only");
+
+        let error = registry
+            .register_challenge(&request_b, "challenge-b", 60_000)
+            .expect_err("read-only registry must fail registration");
+        assert!(matches!(
+            error,
+            XiaozhiActivationChallengeRegistryError::Io { .. }
+        ));
+        assert!(!registry.consume_challenge(&request_a, "challenge-a"));
+
+        permissions.set_readonly(false);
+        fs::set_permissions(&path, permissions).expect("restore registry permissions");
+        assert!(registry.consume_challenge(&request_a, "challenge-a"));
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(activation_registry_lock_path(&path));
+    }
+
+    #[test]
+    fn file_activation_registry_bounds_legacy_files_on_next_write() {
+        let _lock = lock_activation_registry_stats_for_test();
+        let path = unique_test_file_path("activation-registry-legacy-capacity");
+        let registry = FileBackedXiaozhiActivationChallengeRegistry::with_locking_and_capacity(
+            path.clone(),
+            Duration::from_millis(500),
+            Duration::from_millis(5),
+            Duration::from_millis(2_000),
+            1,
+        );
+        let request = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-a")
+            .with_header("client-id", "client-a");
+        registry
+            .register_challenge(&request, "challenge-a", 60_000)
+            .expect("register initial file challenge");
+        let expires_at = current_unix_time_millis().saturating_add(60_000);
+        let mut contents = fs::read_to_string(&path).expect("read initial registry");
+        for (device, challenge) in [("device-b", "challenge-b"), ("device-c", "challenge-c")] {
+            contents.push_str(&format!(
+                "{expires_at}\t{}\t{}\t{}\n",
+                encode_registry_hex(device),
+                encode_registry_hex("client-legacy"),
+                encode_registry_hex(challenge)
+            ));
+        }
+        fs::write(&path, contents).expect("write legacy over-capacity registry");
+        assert_eq!(
+            fs::read_to_string(&path)
+                .expect("read legacy registry")
+                .lines()
+                .count(),
+            3
+        );
+
+        let error = registry
+            .register_challenge(&request, "challenge-new", 60_000)
+            .expect_err("cleaned legacy file remains at capacity");
+        assert!(matches!(
+            error,
+            XiaozhiActivationChallengeRegistryError::CapacityExceeded { capacity: 1 }
+        ));
+        assert_eq!(
+            fs::read_to_string(&path)
+                .expect("read bounded legacy registry")
+                .lines()
+                .count(),
+            1
+        );
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(activation_registry_lock_path(&path));
+    }
+
+    #[test]
+    fn file_activation_registry_propagates_io_and_oversized_record_failures() {
+        let _lock = lock_activation_registry_stats_for_test();
+        let directory_path = unique_test_file_path("activation-registry-directory");
+        fs::create_dir(&directory_path).expect("create registry directory");
+        let registry = FileBackedXiaozhiActivationChallengeRegistry::with_locking_and_capacity(
+            directory_path.clone(),
+            Duration::from_millis(100),
+            Duration::from_millis(5),
+            Duration::from_millis(2_000),
+            1,
+        );
+        let request = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-io")
+            .with_header("client-id", "client-io");
+        let error = registry
+            .register_challenge(&request, "challenge-io", 60_000)
+            .expect_err("directory read must fail registration");
+        assert!(matches!(
+            error,
+            XiaozhiActivationChallengeRegistryError::Io { .. }
+        ));
+        assert!(!registry.consume_challenge(&request, "challenge-io"));
+        let _ = fs::remove_dir(&directory_path);
+        let _ = fs::remove_file(activation_registry_lock_path(&directory_path));
+
+        let path = unique_test_file_path("activation-registry-oversized");
+        let registry = FileBackedXiaozhiActivationChallengeRegistry::with_locking_and_capacity(
+            path.clone(),
+            Duration::from_millis(100),
+            Duration::from_millis(5),
+            Duration::from_millis(2_000),
+            1,
+        );
+        let oversized = "x".repeat(MAX_ACTIVATION_REGISTRY_RECORD_BYTES / 2 + 1);
+        let error = registry
+            .register_challenge(&request, &oversized, 60_000)
+            .expect_err("oversized file record must fail registration");
+        assert!(matches!(
+            error,
+            XiaozhiActivationChallengeRegistryError::RecordTooLarge { .. }
+        ));
+        if path.exists() {
+            assert_eq!(fs::metadata(&path).expect("metadata").len(), 0);
+            let _ = fs::remove_file(&path);
+        }
+        let _ = fs::remove_file(activation_registry_lock_path(&path));
+    }
+
+    #[test]
+    fn sqlite_activation_registry_enforces_capacity_and_propagates_persistence_failure() {
+        let _lock = lock_activation_registry_stats_for_test();
+        let path = unique_test_file_path("activation-registry-sqlite-capacity");
+        let registry =
+            SqliteXiaozhiActivationChallengeRegistry::try_new_with_capacity(path.clone(), 2)
+                .expect("open bounded sqlite registry");
+        let request_a = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-a")
+            .with_header("client-id", "client-a");
+        let request_b = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-b")
+            .with_header("client-id", "client-b");
+        let request_c = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-c")
+            .with_header("client-id", "client-c");
+
+        registry
+            .register_challenge(&request_a, "challenge-a", 60_000)
+            .expect("register sqlite a");
+        registry
+            .register_challenge(&request_b, "challenge-b", 60_000)
+            .expect("register sqlite b");
+        registry
+            .register_challenge(&request_a, "challenge-a", 60_000)
+            .expect("refresh sqlite a at capacity");
+        let error = registry
+            .register_challenge(&request_c, "challenge-c", 60_000)
+            .expect_err("reject sqlite c at capacity");
+        assert!(matches!(
+            error,
+            XiaozhiActivationChallengeRegistryError::CapacityExceeded { capacity: 2 }
+        ));
+        assert!(registry.consume_challenge(&request_b, "challenge-b"));
+        registry
+            .register_challenge(&request_c, "challenge-c", 60_000)
+            .expect("register sqlite c after consumption");
+
+        registry
+            .db
+            .execute_batch_sql("DROP TABLE xiaozhi_activation_challenge_registry")
+            .expect("drop test registry table");
+        let error = registry
+            .register_challenge(&request_a, "challenge-a", 60_000)
+            .expect_err("sqlite persistence failure must propagate");
+        assert!(matches!(
+            error,
+            XiaozhiActivationChallengeRegistryError::Sqlite { .. }
+        ));
+        assert!(!registry.consume_challenge(&request_a, "challenge-a"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn redis_activation_registry_redacts_credentials_and_uses_one_cluster_slot() {
+        let _lock = lock_activation_registry_stats_for_test();
+        let url = "rediss://alice:password-secret@[::1]:6380/2?password=query-secret#fragment";
+        let registry = RedisXiaozhiActivationChallengeRegistry::with_capacity(
+            url.to_string(),
+            Some("test-prefix".to_string()),
+            2,
+        );
+        let target = redis_target_description(url);
+        assert_eq!(target, "rediss://[::1]:6380");
+        let debug = format!("{registry:?}");
+        assert!(!debug.contains("alice"));
+        assert!(!debug.contains("password-secret"));
+        assert!(!debug.contains("query-secret"));
+        assert!(!debug.contains("fragment"));
+        assert_eq!(redis_target_description("not-a-url"), "redacted");
+        for malformed_url in [
+            "redis://alice:password-secret",
+            "redis://alice:password-secret/path@redis.example",
+            "redis://alice:password-secret?query@redis.example",
+            "redis://alice:password-secret#fragment@redis.example",
+            "redis://alice:password@secret@redis.example",
+        ] {
+            let target = redis_target_description(malformed_url);
+            assert_eq!(target, "redis://redacted");
+            assert!(!target.contains("alice"));
+            assert!(!target.contains("password-secret"));
+        }
+
+        let request = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-redis")
+            .with_header("client-id", "client-redis");
+        let (key, index_key) = registry.keys_for_request(&request, "challenge-redis");
+        let key_tag = key
+            .split_once('{')
+            .and_then(|(_, rest)| rest.split_once('}'));
+        let index_tag = index_key
+            .split_once('{')
+            .and_then(|(_, rest)| rest.split_once('}'));
+        assert_eq!(key_tag.map(|(tag, _)| tag), index_tag.map(|(tag, _)| tag));
+        assert_eq!(key_tag.map(|(tag, _)| tag), Some("sdkwork-aiot-activation"));
+    }
+
+    #[test]
+    fn redis_activation_registry_connection_failure_is_typed_and_consumption_is_false() {
+        let _lock = lock_activation_registry_stats_for_test();
+        let registry = RedisXiaozhiActivationChallengeRegistry::with_capacity(
+            "not-a-redis-url".to_string(),
+            None,
+            1,
+        );
+        let request = HttpRequest::new("POST", "/iot/xiaozhi/ota")
+            .with_header("device-id", "device-redis-error")
+            .with_header("client-id", "client-redis-error");
+        let error = registry
+            .register_challenge(&request, "challenge-redis-error", 60_000)
+            .expect_err("invalid redis URL must fail registration");
+        assert!(matches!(
+            error,
+            XiaozhiActivationChallengeRegistryError::Redis { .. }
+        ));
+        assert!(!format!("{error:?}").contains("not-a-redis-url"));
+        assert!(!registry.consume_challenge(&request, "challenge-redis-error"));
     }
 
     #[test]
@@ -5429,7 +6361,9 @@ mod tests {
             .with_header("device-id", "stats-device-1")
             .with_header("client-id", "stats-client-1");
 
-        registry.register_challenge(&request, "stats-challenge", 60_000);
+        registry
+            .register_challenge(&request, "stats-challenge", 60_000)
+            .expect("register stats challenge");
         assert!(registry.consume_challenge(&request, "stats-challenge"));
         assert!(!registry.consume_challenge(&request, "stats-challenge"));
 
@@ -5451,7 +6385,9 @@ mod tests {
             .with_header("device-id", "stats-device-2")
             .with_header("client-id", "stats-client-2");
 
-        registry.register_challenge(&request, "stats-challenge", 60_000);
+        registry
+            .register_challenge(&request, "stats-challenge", 60_000)
+            .expect("register stats challenge");
         let snapshot = xiaozhi_activation_registry_stats_snapshot();
         assert_eq!(snapshot.backend_kind, "sqlite");
         assert_eq!(snapshot.register_total, 1);
@@ -5485,7 +6421,9 @@ mod tests {
             .with_header("device-id", "stats-device-fallback")
             .with_header("client-id", "stats-client-fallback");
 
-        registry.register_challenge(&request, "stats-fallback", 60_000);
+        registry
+            .register_challenge(&request, "stats-fallback", 60_000)
+            .expect("register fallback stats challenge");
         assert!(registry.consume_challenge(&request, "stats-fallback"));
 
         let snapshot = xiaozhi_activation_registry_stats_snapshot();

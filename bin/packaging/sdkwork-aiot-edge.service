@@ -1,0 +1,24 @@
+[Unit]
+Description=SDKWork AIoT device edge runtime
+After=network.target sdkwork-aiot-gateway.service
+
+[Service]
+Type=simple
+User=sdkwork
+Group=sdkwork
+EnvironmentFile=-/etc/sdkwork/aiot/environment.env
+EnvironmentFile=-/etc/sdkwork/aiot/runtime.env
+Environment=SDKWORK_AIOT_CONFIG_FILE=/etc/sdkwork/aiot/config.toml
+ExecStart=/usr/lib/sdkwork/aiot/bin/sdkwork-aiot-device-edge-runtime
+Restart=on-failure
+RestartSec=5
+StateDirectory=sdkwork-aiot
+LogsDirectory=sdkwork-aiot
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sdkwork/aiot /var/log/sdkwork/aiot
+
+[Install]
+WantedBy=multi-user.target

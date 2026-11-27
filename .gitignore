@@ -101,3 +101,6 @@ sdks/**/*-typescript/src/*.d.ts.map
 
 # Release build outputs (large packaged archives produced by the release pipeline)
 artifacts/release/
+
+# Derived SDK generator inputs (authority OpenAPI remains under apis/)
+sdks/_generated-inputs/

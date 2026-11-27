@@ -4,7 +4,7 @@
   "apiVersion": "0.1.0",
   "standardProfile": "sdkwork-v3",
   "authoritySpec": "../../apis/backend-api/iot/sdkwork-aiot-backend-api.openapi.json",
-  "generationInputSpec": "../../apis/backend-api/iot/sdkwork-aiot-backend-api.openapi.json",
+  "generationInputSpec": "../../_generated-inputs/sdkwork-aiot-backend-api.sdkgen.json",
   "outputPackage": "sdkwork-aiot-backend-sdk-typescript",
   "packageName": "@sdkwork/aiot-backend-sdk",
   "apiPrefix": "/backend/v3/api",

@@ -55,6 +55,8 @@ tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "net", "sig
 tower = { version = "0.5.3", features = ["util"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "postgres"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
+url = "2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 # SDKWork workspace members - declared once at workspace root
 sdkwork-aiot-contract = { path = "crates/sdkwork-aiot-contract" }
@@ -71,10 +73,8 @@ sdkwork-aiot-app-context = { path = "crates/sdkwork-aiot-app-context" }
 sdkwork-iot-platform-service = { path = "crates/sdkwork-iot-platform-service" }
 sdkwork-routes-iot-app-api = { path = "crates/sdkwork-routes-iot-app-api" }
 sdkwork-routes-iot-backend-api = { path = "crates/sdkwork-routes-iot-backend-api" }
-sdkwork-aiot-architecture = { path = "crates/sdkwork-aiot-architecture" }
 sdkwork-aiot-intelligence-bridge = { path = "crates/sdkwork-aiot-intelligence-bridge" }
 sdkwork-api-aiot-assembly = { path = "crates/sdkwork-api-aiot-assembly" }
-sdkwork-aiot-device-edge-runtime = { path = "crates/sdkwork-aiot-device-edge-runtime" }
 cloudrouter-open-sdk = { path = "../sdkwork-cloudrouter/sdks/cloudrouter-open-sdk/cloudrouter-open-sdk-rust/generated/server-openapi" }
 
 sdkwork-database-config = { path = "../sdkwork-database/crates/sdkwork-database-config" }

@@ -11,31 +11,15 @@
   "status": "ok",
   "mode": "apply",
   "hasChanges": true,
-  "hasDestructiveChanges": true,
-  "changeFingerprint": "e839673d7234d794172b5b51004a0a798d0ed5f9312560f403832d9681818fdf",
+  "hasDestructiveChanges": false,
+  "changeFingerprint": "0fa7ad46435afcef20241cbc3e4158a1b668a217a74a7cbe7e3733be22938364",
   "changeImpact": {
     "schemaVersion": 1,
     "areas": [
-      "api-surface",
-      "models",
       "build-metadata",
       "documentation"
     ],
     "details": [
-      {
-        "area": "api-surface",
-        "paths": [
-          "src/api/iot.ts"
-        ]
-      },
-      {
-        "area": "models",
-        "paths": [
-          "src/types/devices-hardware-tools-execute-response.ts",
-          "src/types/devices-hardware-tools-invoke-response.ts",
-          "src/types/index.ts"
-        ]
-      },
       {
         "area": "build-metadata",
         "paths": [
@@ -51,18 +35,16 @@
       }
     ],
     "requiresVerification": true,
-    "summary": "Detected impact areas: api-surface, models, build-metadata, documentation. Verification is required."
+    "summary": "Detected impact areas: build-metadata, documentation. Verification is required."
   },
   "executionDecision": {
     "schemaVersion": 1,
-    "riskLevel": "high",
+    "riskLevel": "medium",
     "nextAction": "verify",
     "requiresManualReview": false,
     "applyRequiresExpectedFingerprint": false,
     "summary": "Changes have been applied. Run the required verification plan now.",
     "reasons": [
-      "deleted-generated-files",
-      "manual-review-required",
       "verification-required"
     ]
   },
@@ -74,7 +56,7 @@
         "id": "verify-check",
         "title": "Unified package check",
         "required": true,
-        "rationale": "Validate the generated package with the unified publish helper. Triggered by: api-surface, models, build-metadata, documentation.",
+        "rationale": "Validate the generated package with the unified publish helper. Triggered by: build-metadata, documentation.",
         "workingDirectory": "D:\\sdkwork-space\\sdkwork-aiot\\sdks\\sdkwork-aiot-backend-sdk\\sdkwork-aiot-backend-sdk-typescript\\generated\\server-openapi",
         "command": "node",
         "args": [
@@ -92,7 +74,7 @@
         "id": "verify-build",
         "title": "Unified package build",
         "required": true,
-        "rationale": "Run the full package build because this language uses a lighter check path than the final build. Triggered by: api-surface, models, build-metadata, documentation.",
+        "rationale": "Run the full package build because this language uses a lighter check path than the final build. Triggered by: build-metadata, documentation.",
         "workingDirectory": "D:\\sdkwork-space\\sdkwork-aiot\\sdks\\sdkwork-aiot-backend-sdk\\sdkwork-aiot-backend-sdk-typescript\\generated\\server-openapi",
         "command": "node",
         "args": [
@@ -111,13 +93,13 @@
   "verificationPlan": {
     "shouldRun": true,
     "runPhase": "now",
-    "summary": "Detected impact areas: api-surface, models, build-metadata, documentation. Verification is required. Run the required verification commands now against the generated SDK output.",
+    "summary": "Detected impact areas: build-metadata, documentation. Verification is required. Run the required verification commands now against the generated SDK output.",
     "steps": [
       {
         "id": "check",
         "title": "Unified package check",
         "required": true,
-        "rationale": "Validate the generated package with the unified publish helper. Triggered by: api-surface, models, build-metadata, documentation.",
+        "rationale": "Validate the generated package with the unified publish helper. Triggered by: build-metadata, documentation.",
         "workingDirectory": "D:\\sdkwork-space\\sdkwork-aiot\\sdks\\sdkwork-aiot-backend-sdk\\sdkwork-aiot-backend-sdk-typescript\\generated\\server-openapi",
         "command": "node",
         "args": [
@@ -135,7 +117,7 @@
         "id": "build",
         "title": "Unified package build",
         "required": true,
-        "rationale": "Run the full package build because this language uses a lighter check path than the final build. Triggered by: api-surface, models, build-metadata, documentation.",
+        "rationale": "Run the full package build because this language uses a lighter check path than the final build. Triggered by: build-metadata, documentation.",
         "workingDirectory": "D:\\sdkwork-space\\sdkwork-aiot\\sdks\\sdkwork-aiot-backend-sdk\\sdkwork-aiot-backend-sdk-typescript\\generated\\server-openapi",
         "command": "node",
         "args": [
@@ -153,7 +135,7 @@
   },
   "sdk": {
     "name": "sdkwork-aiot-backend-sdk",
-    "version": "0.1.18",
+    "version": "0.1.20",
     "language": "typescript",
     "sdkType": "backend",
     "protocol": "http",
@@ -161,9 +143,9 @@
     "packageName": "@sdkwork/aiot-backend-sdk"
   },
   "versioning": {
-    "resolvedVersion": "0.1.18",
+    "resolvedVersion": "0.1.20",
     "localVersions": [
-      "0.1.17"
+      "0.1.19"
     ],
     "publishedVersion": "0.1.6"
   },
@@ -177,22 +159,18 @@
   "syncSummary": {
     "dryRun": false,
     "controlPlaneEnabled": true,
-    "writtenFiles": 6,
+    "writtenFiles": 3,
     "skippedScaffoldFiles": 2,
-    "skippedUnchangedGeneratedFiles": 121,
-    "deletedGeneratedFiles": 1,
+    "skippedUnchangedGeneratedFiles": 124,
+    "deletedGeneratedFiles": 0,
     "changeSummaryPath": ".sdkwork/sdkwork-generator-changes.json",
-    "changeFingerprint": "e839673d7234d794172b5b51004a0a798d0ed5f9312560f403832d9681818fdf",
+    "changeFingerprint": "0fa7ad46435afcef20241cbc3e4158a1b668a217a74a7cbe7e3733be22938364",
     "changes": {
-      "createdGeneratedFiles": [
-        "src/types/devices-hardware-tools-execute-response.ts"
-      ],
+      "createdGeneratedFiles": [],
       "updatedGeneratedFiles": [
         "CHANGELOG.md",
         "package.json",
-        "sdkwork-sdk.json",
-        "src/api/iot.ts",
-        "src/types/index.ts"
+        "sdkwork-sdk.json"
       ],
       "unchangedGeneratedFiles": [
         "bin/publish-core.mjs",
@@ -204,6 +182,7 @@
         "README.md",
         "src/api/base.ts",
         "src/api/index.ts",
+        "src/api/iot.ts",
         "src/api/paths.ts",
         "src/auth/index.ts",
         "src/http/client.ts",
@@ -273,6 +252,7 @@
         "src/types/devices-create-response201.ts",
         "src/types/devices-credentials-create-response201.ts",
         "src/types/devices-credentials-retrieve-response.ts",
+        "src/types/devices-hardware-tools-execute-response.ts",
         "src/types/devices-hardware-tools-list-response.ts",
         "src/types/devices-retrieve-response.ts",
         "src/types/devices-settings-retrieve-response.ts",
@@ -291,6 +271,7 @@
         "src/types/hardware-profiles-create-response201.ts",
         "src/types/hardware-profiles-retrieve-response.ts",
         "src/types/hardware-profiles-update-response.ts",
+        "src/types/index.ts",
         "src/types/json-value.ts",
         "src/types/media-access.ts",
         "src/types/media-ai-provenance.ts",
@@ -317,9 +298,7 @@
         "src/types/sdk-work-resource-response.ts",
         "tsconfig.json"
       ],
-      "deletedGeneratedFiles": [
-        "src/types/devices-hardware-tools-invoke-response.ts"
-      ],
+      "deletedGeneratedFiles": [],
       "scaffoldedFiles": [],
       "preservedScaffoldFiles": [
         "custom/build-runtime.mjs",
@@ -330,26 +309,10 @@
     "impact": {
       "schemaVersion": 1,
       "areas": [
-        "api-surface",
-        "models",
         "build-metadata",
         "documentation"
       ],
       "details": [
-        {
-          "area": "api-surface",
-          "paths": [
-            "src/api/iot.ts"
-          ]
-        },
-        {
-          "area": "models",
-          "paths": [
-            "src/types/devices-hardware-tools-execute-response.ts",
-            "src/types/devices-hardware-tools-invoke-response.ts",
-            "src/types/index.ts"
-          ]
-        },
         {
           "area": "build-metadata",
           "paths": [
@@ -365,18 +328,18 @@
         }
       ],
       "requiresVerification": true,
-      "summary": "Detected impact areas: api-surface, models, build-metadata, documentation. Verification is required."
+      "summary": "Detected impact areas: build-metadata, documentation. Verification is required."
     },
     "verificationPlan": {
       "shouldRun": true,
       "runPhase": "now",
-      "summary": "Detected impact areas: api-surface, models, build-metadata, documentation. Verification is required. Run the required verification commands now against the generated SDK output.",
+      "summary": "Detected impact areas: build-metadata, documentation. Verification is required. Run the required verification commands now against the generated SDK output.",
       "steps": [
         {
           "id": "check",
           "title": "Unified package check",
           "required": true,
-          "rationale": "Validate the generated package with the unified publish helper. Triggered by: api-surface, models, build-metadata, documentation.",
+          "rationale": "Validate the generated package with the unified publish helper. Triggered by: build-metadata, documentation.",
           "workingDirectory": "D:\\sdkwork-space\\sdkwork-aiot\\sdks\\sdkwork-aiot-backend-sdk\\sdkwork-aiot-backend-sdk-typescript\\generated\\server-openapi",
           "command": "node",
           "args": [
@@ -394,7 +357,7 @@
           "id": "build",
           "title": "Unified package build",
           "required": true,
-          "rationale": "Run the full package build because this language uses a lighter check path than the final build. Triggered by: api-surface, models, build-metadata, documentation.",
+          "rationale": "Run the full package build because this language uses a lighter check path than the final build. Triggered by: build-metadata, documentation.",
           "workingDirectory": "D:\\sdkwork-space\\sdkwork-aiot\\sdks\\sdkwork-aiot-backend-sdk\\sdkwork-aiot-backend-sdk-typescript\\generated\\server-openapi",
           "command": "node",
           "args": [
@@ -412,14 +375,12 @@
     },
     "executionDecision": {
       "schemaVersion": 1,
-      "riskLevel": "high",
+      "riskLevel": "medium",
       "nextAction": "verify",
       "requiresManualReview": false,
       "applyRequiresExpectedFingerprint": false,
       "summary": "Changes have been applied. Run the required verification plan now.",
       "reasons": [
-        "deleted-generated-files",
-        "manual-review-required",
         "verification-required"
       ]
     },

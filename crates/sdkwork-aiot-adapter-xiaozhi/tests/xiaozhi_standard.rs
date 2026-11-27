@@ -406,6 +406,25 @@ fn xiaozhi_websocket_codec_rejects_truncated_binary_protocol_v3_frames() {
 }
 
 #[test]
+fn xiaozhi_websocket_codec_rejects_invalid_binary_protocol_headers() {
+    let v2 = XiaozhiWebSocketCodec::new()
+        .with_handshake_context(xiaozhi_handshake_context([(PROTOCOL_VERSION_HEADER, "2")]));
+    let mut frame = vec![0u8; 16];
+    frame[0..2].copy_from_slice(&3u16.to_be_bytes());
+    let error = v2
+        .decode(InboundFrame::binary(frame))
+        .expect_err("v2 version mismatch");
+    assert_eq!(error.code, "xiaozhi.binary.version_mismatch");
+
+    let v3 = XiaozhiWebSocketCodec::new()
+        .with_handshake_context(xiaozhi_handshake_context([(PROTOCOL_VERSION_HEADER, "3")]));
+    let error = v3
+        .decode(InboundFrame::binary([0, 1, 0, 0]))
+        .expect_err("v3 reserved byte");
+    assert_eq!(error.code, "xiaozhi.binary.reserved_bit_set");
+}
+
+#[test]
 fn xiaozhi_mcp_jsonrpc_frame_preserves_method_id_and_correlation() {
     let codec = XiaozhiWebSocketCodec::new().with_handshake_context(xiaozhi_handshake_context([
         (PROTOCOL_VERSION_HEADER, "3"),

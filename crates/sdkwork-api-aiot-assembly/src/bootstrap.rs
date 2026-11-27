@@ -65,9 +65,17 @@ pub async fn assemble_api_router() -> Result<ApiAssembly, String> {
 /// Assemble the AIoT contribution from the canonical environment profile with
 /// lifecycle-prepared AIoT database-backed readiness for the standalone gateway.
 pub async fn assemble_api_router_with_database_host() -> Result<ApiAssembly, String> {
+    Ok(assemble_api_router_with_database_host_and_pool().await?.0)
+}
+
+/// Assembles the standalone contribution and retains its lifecycle-owned pool for
+/// process-wide IAM resolution and production security event persistence.
+pub async fn assemble_api_router_with_database_host_and_pool(
+) -> Result<(ApiAssembly, DatabasePool), String> {
     let database_host = sdkwork_aiot_database_host::bootstrap_aiot_database_from_env()
         .await
         .map_err(|error| format!("bootstrap AIoT database host: {error}"))?;
+    let pool = database_host.pool().clone();
     let (app_server, admin_server) = bootstrap_aiot_servers()?;
 
     let app_router = sdkwork_routes_iot_app_api::build_wrapped_app_api_router(app_server).await;
@@ -75,12 +83,13 @@ pub async fn assemble_api_router_with_database_host() -> Result<ApiAssembly, Str
         sdkwork_routes_iot_backend_api::build_wrapped_backend_api_router(admin_server).await;
     let router = compose_application_router(app_router, backend_router);
 
-    contribution_from(
+    let contribution = contribution_from(
         router,
         Arc::new(crate::readiness::AiotDatabaseReadinessCheck::new(
-            database_host.pool().clone(),
+            pool.clone(),
         )),
-    )
+    );
+    Ok((contribution?, pool))
 }
 
 /// Assemble the AIoT contribution against a caller-provided database pool so the
@@ -130,6 +139,7 @@ fn bootstrap_aiot_servers() -> Result<
         sdkwork_iot_platform_service::standard_admin_api_server()
             .map_err(|e| format!("failed to build aiot admin api server: {e}"))?
             .with_device_repository(admin_stores.device_repository.clone())
+            .with_device_settings_deletion_unit_of_work(admin_stores.device_repository.clone())
             .with_command_repository(admin_stores.device_repository.clone())
             .with_event_repository(admin_stores.device_repository.clone())
             .with_twin_repository(admin_stores.device_repository)

@@ -947,6 +947,12 @@ impl XiaozhiWebSocketCodec {
         }
 
         let version = u16::from_be_bytes([frame[0], frame[1]]);
+        if version != 2 {
+            return Err(ProtocolError::new(
+                "xiaozhi.binary.version_mismatch",
+                format!("unexpected xiaozhi binary protocol v2 version: {version}"),
+            ));
+        }
         let message_type = u16::from_be_bytes([frame[2], frame[3]]);
         let timestamp = u32::from_be_bytes([frame[8], frame[9], frame[10], frame[11]]);
         let payload_size = u32::from_be_bytes([frame[12], frame[13], frame[14], frame[15]]);
@@ -999,6 +1005,12 @@ impl XiaozhiWebSocketCodec {
         }
 
         let message_type = frame[0] as u16;
+        if frame[1] != 0 {
+            return Err(ProtocolError::new(
+                "xiaozhi.binary.reserved_bit_set",
+                "xiaozhi binary protocol v3 reserved byte must be zero",
+            ));
+        }
         let payload_size = u16::from_be_bytes([frame[2], frame[3]]) as usize;
         if frame.len() != 4 + payload_size {
             return Err(ProtocolError::new(

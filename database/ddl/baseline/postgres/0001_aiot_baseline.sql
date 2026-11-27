@@ -739,6 +739,7 @@ CREATE TABLE IF NOT EXISTS iot_outbox_event (
     payload_hash VARCHAR(128),
     status INTEGER NOT NULL,
     next_attempt_at TIMESTAMP,
+    claim_owner_token VARCHAR(64),
     attempt_count INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMP NOT NULL,
     published_at TIMESTAMP,

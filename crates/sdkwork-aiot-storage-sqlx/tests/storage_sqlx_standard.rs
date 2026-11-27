@@ -1,22 +1,119 @@
 use sdkwork_aiot_storage::{table_contract, IOT_TABLES};
 use sdkwork_aiot_storage::{
-    AiotCommandCreateCommand, AiotCommandRepository, AiotDeviceCreateCommand,
-    AiotDeviceEventCreateCommand, AiotDeviceRepository, AiotDeviceRepositoryError,
-    AiotDeviceSessionRepository, AiotDeviceTwinRepository, AiotDeviceUpdateCommand,
-    AiotEventRepository, AiotOutboxWriteIntent, AiotProtocolDeadLetterIntent,
-    AiotProtocolIngestUnitOfWork, AiotProtocolStorageCommand, AiotStorageAssociation,
-    AiotStorageWriteKind, AiotTwinPropertyUpsertCommand, OffsetListPageParams,
+    AiotCommandCreateCommand, AiotCommandDeliveryEnqueueCommand, AiotCommandDeliveryRepository,
+    AiotCommandRepository, AiotDeviceCreateCommand, AiotDeviceEventCreateCommand,
+    AiotDeviceRepository, AiotDeviceRepositoryError, AiotDeviceSessionRepository,
+    AiotDeviceTwinRepository, AiotDeviceUpdateCommand, AiotEventRepository, AiotOutboxWriteIntent,
+    AiotProtocolDeadLetterIntent, AiotProtocolIngestUnitOfWork, AiotProtocolStorageCommand,
+    AiotStorageAssociation, AiotStorageWriteKind, AiotTwinPropertyUpsertCommand,
+    OffsetListPageParams,
 };
 use sdkwork_aiot_storage_sqlx::{
-    initial_migration_sql, migration_catalog, schema_version, InMemorySqlStatementExecutor,
-    InMemorySqlxDeviceRepository, SqlBindValue, SqlDeviceWriteOperation, SqlDialect,
-    SqlProtocolIngestPlanner, SqlStatementBatch, SqlStatementExecutor, SqlStatementPlan,
-    SqlTransactionFailurePolicy, SqlTransactionOutcome, SqlTransactionPlan, SqlxDeviceRepository,
-    SqlxProtocolIngestUnitOfWork,
+    initial_migration_sql, migration_catalog, schema_version, BlockingDevicePool,
+    BlockingSqlitePool, FirmwareOtaCatalog, InMemorySqlStatementExecutor,
+    InMemorySqlxDeviceRepository, PersistedEntityDeletion, PersistedEntityRepository,
+    SqlBindValue, SqlDeviceWriteOperation, SqlDialect, SqlProtocolIngestPlanner, SqlStatementBatch,
+    SqlStatementExecutor, SqlStatementPlan, SqlTransactionFailurePolicy, SqlTransactionOutcome,
+    SqlTransactionPlan, SqlxDeviceRepository, SqlxProtocolIngestUnitOfWork,
+    ENTITY_FIRMWARE_ARTIFACT, ENTITY_FIRMWARE_DEPLOYMENT,
 };
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[test]
+fn sqlite_device_and_settings_deletion_rolls_back_on_settings_failure() {
+    let unique_suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock")
+        .as_nanos();
+    let sqlite = BlockingSqlitePool::connect(&format!(
+        "file:aiot-atomic-device-delete-{unique_suffix}?mode=memory&cache=shared"
+    ))
+    .expect("connect sqlite");
+    let pool = BlockingDevicePool::Sqlite(sqlite.clone());
+    let devices = SqlxDeviceRepository::from_blocking_pool(pool.clone()).expect("device repository");
+    let entities = PersistedEntityRepository::from_blocking_pool(pool).expect("entity repository");
+    let association = AiotStorageAssociation::tenant_org(100001, 0);
+    devices
+        .create_device(AiotDeviceCreateCommand::new(
+            association.clone(),
+            "atomic-device",
+            "Atomic Device",
+            "1001",
+        ))
+        .expect("create device");
+    entities
+        .upsert_entity(
+            &association,
+            "device_settings",
+            "atomic-device",
+            r#"{"deviceId":"atomic-device","revision":1}"#,
+        )
+        .expect("create settings");
+    entities
+        .upsert_entity(
+            &association,
+            "device_settings_history",
+            "atomic-device:1",
+            r#"{"deviceId":"atomic-device","revision":1}"#,
+        )
+        .expect("create history");
+    let deletions = [
+        PersistedEntityDeletion::ExactKey {
+            entity_kind: "device_settings".to_string(),
+            entity_key: "atomic-device".to_string(),
+        },
+        PersistedEntityDeletion::KeyPrefix {
+            entity_kind: "device_settings_history".to_string(),
+            key_prefix: "atomic-device:".to_string(),
+        },
+    ];
+    sqlite
+        .execute_batch_sql(
+            "CREATE TRIGGER fail_device_settings_delete
+             BEFORE UPDATE ON iot_admin_entity
+             WHEN NEW.entity_kind = 'device_settings'
+             BEGIN SELECT RAISE(ABORT, 'forced settings delete failure'); END",
+        )
+        .expect("install failure trigger");
+
+    assert_eq!(
+        devices
+            .delete_device_with_entities(&association, "atomic-device", &deletions)
+            .err(),
+        Some(AiotDeviceRepositoryError::PersistenceFailure)
+    );
+    assert!(devices.get_device(&association, "atomic-device").is_some());
+    assert!(entities
+        .get_entity(&association, "device_settings", "atomic-device")
+        .is_some());
+    assert!(entities
+        .get_entity(
+            &association,
+            "device_settings_history",
+            "atomic-device:1"
+        )
+        .is_some());
+
+    sqlite
+        .execute_batch_sql("DROP TRIGGER fail_device_settings_delete")
+        .expect("remove failure trigger");
+    devices
+        .delete_device_with_entities(&association, "atomic-device", &deletions)
+        .expect("retry atomic deletion");
+    assert!(devices.get_device(&association, "atomic-device").is_none());
+    assert!(entities
+        .get_entity(&association, "device_settings", "atomic-device")
+        .is_none());
+    assert!(entities
+        .get_entity(
+            &association,
+            "device_settings_history",
+            "atomic-device:1"
+        )
+        .is_none());
+}
 
 #[test]
 fn sqlx_device_repository_tracks_create_update_delete_writes() {
@@ -216,6 +313,12 @@ fn sqlite_sqlx_command_repository_supports_cancel_command() {
             .with_command_id("cmd-cancel-001"),
     )
     .expect("create command");
+    repo.enqueue_delivery(AiotCommandDeliveryEnqueueCommand {
+        association: association.clone(),
+        command_id: "cmd-cancel-001".to_string(),
+        session_id: None,
+    })
+    .expect("enqueue delivery");
 
     let cancelled = repo
         .cancel_command(&association, "device-cancel-001", "cmd-cancel-001")
@@ -232,6 +335,10 @@ fn sqlite_sqlx_command_repository_supports_cancel_command() {
         .expect("list commands");
     assert_eq!(listed.items.len(), 1);
     assert_eq!(listed.items[0].status, "cancelled");
+    assert!(repo
+        .list_pending_for_device(&association, "device-cancel-001", 16)
+        .expect("list cancelled deliveries")
+        .is_empty());
 
     let missing = repo
         .cancel_command(&association, "device-cancel-001", "cmd-missing")
@@ -239,6 +346,134 @@ fn sqlite_sqlx_command_repository_supports_cancel_command() {
     assert!(missing.is_none());
 
     let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn command_delivery_transitions_are_terminal_and_cancel_safe() {
+    let repo = InMemorySqlxDeviceRepository::new();
+    let association = AiotStorageAssociation::tenant_org(100001, 0);
+    repo.create_command(
+        AiotCommandCreateCommand::new(
+            association.clone(),
+            "device-delivery-001",
+            "speaker",
+            "play",
+        )
+        .with_command_id("cmd-delivery-001"),
+    )
+    .expect("create command");
+    repo.enqueue_delivery(AiotCommandDeliveryEnqueueCommand {
+        association: association.clone(),
+        command_id: "cmd-delivery-001".to_string(),
+        session_id: None,
+    })
+    .expect("enqueue delivery");
+    assert_eq!(
+        repo.list_pending_for_device(&association, "device-delivery-001", 16)
+            .expect("list pending")
+            .len(),
+        1
+    );
+
+    repo.mark_delivered(&association, "cmd-delivery-001")
+        .expect("mark delivered");
+    assert!(repo
+        .list_pending_for_device(&association, "device-delivery-001", 16)
+        .expect("list after delivery")
+        .is_empty());
+    assert_eq!(
+        repo.get_command(&association, "device-delivery-001", "cmd-delivery-001")
+            .expect("get command")
+            .expect("command exists")
+            .status,
+        "dispatched"
+    );
+    assert!(repo
+        .mark_delivered(&association, "cmd-delivery-001")
+        .is_err());
+
+    repo.create_command(
+        AiotCommandCreateCommand::new(
+            association.clone(),
+            "device-delivery-001",
+            "speaker",
+            "play",
+        )
+        .with_command_id("cmd-delivery-cancelled"),
+    )
+    .expect("create command to cancel");
+    repo.enqueue_delivery(AiotCommandDeliveryEnqueueCommand {
+        association: association.clone(),
+        command_id: "cmd-delivery-cancelled".to_string(),
+        session_id: None,
+    })
+    .expect("enqueue delivery to cancel");
+    repo.cancel_command(
+        &association,
+        "device-delivery-001",
+        "cmd-delivery-cancelled",
+    )
+    .expect("cancel accepted command")
+    .expect("command exists");
+    assert!(repo
+        .list_pending_for_device(&association, "device-delivery-001", 16)
+        .expect("list after cancellation")
+        .is_empty());
+
+    let cancelled = repo
+        .cancel_command(&association, "device-delivery-001", "cmd-delivery-001")
+        .expect("cancel dispatched")
+        .expect("command exists");
+    assert_eq!(cancelled.status, "cancelled");
+    let cancelled_again = repo
+        .cancel_command(&association, "device-delivery-001", "cmd-delivery-001")
+        .expect("repeat cancel")
+        .expect("command exists");
+    assert_eq!(cancelled_again.status, "cancelled");
+}
+
+#[test]
+fn in_memory_command_deliveries_are_scoped_by_tenant_and_organization() {
+    let repo = InMemorySqlxDeviceRepository::new();
+    let first = AiotStorageAssociation::tenant_org(200001, 1);
+    let second = AiotStorageAssociation::tenant_org(200001, 2);
+    for association in [&first, &second] {
+        repo.create_command(
+            AiotCommandCreateCommand::new(
+                association.clone(),
+                "device-shared-command-id",
+                "speaker",
+                "play",
+            )
+            .with_command_id("cmd-shared-command-id"),
+        )
+        .expect("create scoped command");
+        repo.enqueue_delivery(AiotCommandDeliveryEnqueueCommand {
+            association: association.clone(),
+            command_id: "cmd-shared-command-id".to_string(),
+            session_id: None,
+        })
+        .expect("enqueue scoped delivery");
+    }
+
+    repo.cancel_command(&first, "device-shared-command-id", "cmd-shared-command-id")
+        .expect("cancel first command")
+        .expect("first command exists");
+    assert!(repo
+        .list_pending_for_device(&first, "device-shared-command-id", 16)
+        .expect("list first deliveries")
+        .is_empty());
+    assert_eq!(
+        repo.list_pending_for_device(&second, "device-shared-command-id", 16)
+            .expect("list second deliveries")
+            .len(),
+        1
+    );
+    repo.mark_delivered(&second, "cmd-shared-command-id")
+        .expect("deliver second command");
+    assert!(repo
+        .mark_delivered(&first, "cmd-shared-command-id")
+        .is_err());
 }
 
 #[test]
@@ -479,7 +714,7 @@ fn migration_catalog_is_versioned_and_ordered() {
     assert_eq!(catalog[0].name, "aiot_core_schema");
     assert_eq!(catalog[0].schema_version, schema_version());
     assert!(catalog[0].sql.contains("CREATE TABLE iot_device"));
-    assert_eq!(catalog.len(), 4);
+    assert_eq!(catalog.len(), 5);
     assert_eq!(catalog[1].version, "0002");
     assert_eq!(catalog[1].name, "aiot_admin_entity_schema");
     assert!(catalog[1]
@@ -495,6 +730,9 @@ fn migration_catalog_is_versioned_and_ordered() {
     assert!(catalog[3]
         .sql
         .contains("uk_iot_device_credential_tenant_device_active"));
+    assert_eq!(catalog[4].version, "0005");
+    assert_eq!(catalog[4].name, "aiot_outbox_claim_owner");
+    assert!(catalog[4].sql.contains("claim_owner_token"));
 }
 
 #[test]
@@ -1859,4 +2097,73 @@ fn sqlite_outbox_repository_publishes_pending_events() {
     );
     assert_eq!(dispatcher.run_once(), 1);
     assert_eq!(dispatcher.pending_lag_count(), 0);
+}
+
+#[test]
+fn firmware_ota_catalog_isolates_same_device_across_tenant_and_organization() {
+    let uri = "file:firmware-ota-tenant-org-isolation?mode=memory&cache=shared";
+    let store = PersistedEntityRepository::open(uri).expect("repo");
+    let catalog = FirmwareOtaCatalog::from_repository(
+        PersistedEntityRepository::open(uri).expect("repo clone"),
+    );
+    let scopes = [
+        AiotStorageAssociation::tenant_org(100001, 10),
+        AiotStorageAssociation::tenant_org(100001, 11),
+        AiotStorageAssociation::tenant_org(100002, 10),
+    ];
+
+    for (index, association) in scopes.iter().enumerate() {
+        let version = format!("2.{index}.0");
+        store
+            .upsert_entity(
+                association,
+                ENTITY_FIRMWARE_ARTIFACT,
+                "shared-artifact",
+                &format!(r#"{{"artifactId":"shared-artifact","version":"{version}","resourceJson":"{{\"downloadUrl\":\"https://cdn.example.com/fw-{version}.bin\"}}"}}"#),
+            )
+            .expect("artifact");
+        let (payload_tenant_id, payload_organization_id) = if index == 0 {
+            (100002, 10)
+        } else {
+            (association.tenant_id, association.organization_id)
+        };
+        store
+            .upsert_entity(
+                association,
+                ENTITY_FIRMWARE_DEPLOYMENT,
+                "shared-deployment",
+                &format!(r#"{{"deploymentId":"shared-deployment","tenantId":{payload_tenant_id},"organizationId":{payload_organization_id},"artifactId":"shared-artifact","deviceId":"shared-device","deploymentState":"pending","force":1}}"#),
+            )
+            .expect("deployment");
+        let hint = catalog
+            .resolve_for_device_in_scope(association, "shared-device")
+            .expect("scoped hint");
+        assert_eq!(hint.version, version);
+    }
+
+    let foreign = AiotStorageAssociation::tenant_org(100003, 12);
+    assert!(catalog
+        .resolve_for_device_in_scope(&foreign, "shared-device")
+        .is_none());
+    let missing_organization = AiotStorageAssociation::tenant_org(100001, 12);
+    assert!(catalog
+        .resolve_for_device_in_scope(&missing_organization, "shared-device")
+        .is_none());
+    assert!(catalog.resolve_for_device("shared-device").is_none());
+    assert!(catalog
+        .mark_offered_deployment_completed_for_device("shared-device")
+        .is_err());
+
+    catalog
+        .mark_offered_deployment_completed_for_device_in_scope(&scopes[0], "shared-device")
+        .expect("complete first scope");
+    for (index, association) in scopes.iter().enumerate() {
+        let entity = store
+            .get_entity(association, ENTITY_FIRMWARE_DEPLOYMENT, "shared-deployment")
+            .expect("deployment");
+        let expected = if index == 0 { "completed" } else { "offered" };
+        assert!(entity
+            .payload_json
+            .contains(&format!(r#""deploymentState":"{expected}""#)));
+    }
 }

@@ -88,6 +88,7 @@
       },
       "method": "POST",
       "operationId": "devices.create",
+      "idempotent": true,
       "ownership": {
         "apiAuthority": "sdkwork-aiot-app-api",
         "owner": "sdkwork-aiot"
@@ -122,6 +123,7 @@
       },
       "method": "PUT",
       "operationId": "devices.update",
+      "idempotent": true,
       "ownership": {
         "apiAuthority": "sdkwork-aiot-app-api",
         "owner": "sdkwork-aiot"
@@ -221,6 +223,7 @@
       },
       "method": "POST",
       "operationId": "devices.commands.create",
+      "idempotent": true,
       "ownership": {
         "apiAuthority": "sdkwork-aiot-app-api",
         "owner": "sdkwork-aiot"

@@ -1,0 +1,24 @@
+[Unit]
+Description=SDKWork AIoT standalone gateway
+After=network.target
+
+[Service]
+Type=simple
+User=sdkwork
+Group=sdkwork
+EnvironmentFile=-/etc/sdkwork/aiot/environment.env
+EnvironmentFile=-/etc/sdkwork/aiot/runtime.env
+Environment=SDKWORK_AIOT_CONFIG_FILE=/etc/sdkwork/aiot/config.toml
+ExecStart=/usr/lib/sdkwork/aiot/bin/sdkwork-api-aiot-standalone-gateway
+Restart=on-failure
+RestartSec=5
+StateDirectory=sdkwork-aiot
+LogsDirectory=sdkwork-aiot
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sdkwork/aiot /var/log/sdkwork/aiot
+
+[Install]
+WantedBy=multi-user.target

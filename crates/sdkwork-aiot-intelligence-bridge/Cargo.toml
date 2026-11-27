@@ -15,7 +15,7 @@ sdkwork-aiot-adapter-xiaozhi.workspace = true
 sdkwork-utils-rust.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 base64 = "0.22"
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
 

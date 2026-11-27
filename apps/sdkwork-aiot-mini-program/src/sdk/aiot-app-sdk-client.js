@@ -14,6 +14,8 @@ const { resolveAiotAppSdkBaseUrl } = require('../config/resolveAppSdkBaseUrl');
 const DEFAULT_LIST_PAGE_SIZE = 20;
 const COMMAND_POLL_INTERVAL_MS = 400;
 const COMMAND_POLL_MAX_ATTEMPTS = 12;
+const COMMAND_POLL_TIMEOUT_MS = 12_000;
+const COMMAND_REQUEST_TIMEOUT_MS = 5_000;
 
 let cachedClient = null;
 
@@ -31,9 +33,31 @@ function createAiotAppSdkClientConfig() {
   };
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
+function createAbortError() {
+  return Object.assign(new Error('aborted'), { name: 'AbortError' });
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+}
+
+function sleep(ms, signal) {
+  throwIfAborted(signal);
+  return new Promise((resolve, reject) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    };
+    const onAbort = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      reject(createAbortError());
+    };
+    const timer = setTimeout(finish, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -74,6 +98,9 @@ function unwrapCommandAcceptance(data) {
 }
 
 function request(method, path, options = {}) {
+  if (options.signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
   const config = createAiotAppSdkClientConfig();
   const headers = {
     'Content-Type': 'application/json',
@@ -90,12 +117,22 @@ function request(method, path, options = {}) {
   }
 
   return new Promise((resolve, reject) => {
-    wx.request({
+    let requestTask;
+    const cleanup = () => options.signal?.removeEventListener('abort', onAbort);
+    const onAbort = () => {
+      cleanup();
+      requestTask?.abort();
+      reject(createAbortError());
+    };
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    requestTask = wx.request({
       url: `${config.baseUrl}/app/v3/api${path}`,
       method,
       data: options.data,
       header: headers,
+      timeout: options.timeoutMs,
       success(response) {
+        cleanup();
         if (response.statusCode >= 200 && response.statusCode < 300) {
           const body = readRecord(response.data);
           if (typeof body.code === 'number' && body.code !== 0) {
@@ -112,43 +149,55 @@ function request(method, path, options = {}) {
         reject(new Error(`api.http.${response.statusCode}`));
       },
       fail(error) {
+        cleanup();
         reject(error instanceof Error ? error : new Error(String(error?.errMsg || 'request failed')));
       },
     });
   });
 }
 
-async function pollCommandResult(deviceId, commandId) {
+function unwrapCommandResult(data) {
+  const record = readRecord(data);
+  const command = readRecord(record.item ?? record);
+  const result = readRecord(command.result);
+  return {
+    commandId: readString(command.commandId),
+    resultPayload: result.resultPayload ?? command.result,
+    status: readString(command.status, 'accepted'),
+  };
+}
+
+async function pollCommandResult(deviceId, commandId, options = {}) {
+  const deadline = Date.now() + COMMAND_POLL_TIMEOUT_MS;
   for (let attempt = 0; attempt < COMMAND_POLL_MAX_ATTEMPTS; attempt += 1) {
-    let page = 1;
-    while (true) {
-      const response = await request('GET', `/iot/devices/${deviceId}/events`, {
-        data: {
-          page,
-          page_size: DEFAULT_LIST_PAGE_SIZE,
-          q: commandId,
-        },
-      });
-      const list = unwrapListPayload(response.data);
-      const match = list.items.find((event) => {
-        const payload = readRecord(event.payload);
-        const correlationId = readString(payload.correlationId, readString(payload.commandId));
-        return correlationId === commandId;
-      });
-      if (match) {
-        const payload = readRecord(match.payload);
-        return {
-          commandId,
-          resultPayload: payload.result ?? payload,
-          status: readString(payload.status, 'completed'),
-        };
-      }
-      if (!list.pageInfo.hasMore || list.items.length === 0) {
-        break;
-      }
-      page += 1;
+    options.signal?.throwIfAborted?.();
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      break;
     }
-    await sleep(COMMAND_POLL_INTERVAL_MS);
+    try {
+      const response = await request(
+        'GET',
+        `/iot/devices/${encodeURIComponent(deviceId)}/commands/${encodeURIComponent(commandId)}`,
+        {
+          signal: options.signal,
+          timeoutMs: Math.min(COMMAND_REQUEST_TIMEOUT_MS, remainingMs),
+        },
+      );
+      const result = unwrapCommandResult(response.data);
+      if (['completed', 'failed', 'cancelled', 'timeout'].includes(result.status)) {
+        return { ...result, commandId: result.commandId || commandId };
+      }
+    } catch (error) {
+      if (error?.name === 'AbortError' || error?.message !== 'api.http.404') {
+        throw error;
+      }
+    }
+    const delayMs = Math.min(COMMAND_POLL_INTERVAL_MS, deadline - Date.now());
+    if (delayMs <= 0) {
+      break;
+    }
+    await sleep(delayMs, options.signal);
   }
   return null;
 }
@@ -167,17 +216,18 @@ function createAiotAppSdkClient() {
           data: unwrapListPayload(response.data),
         }));
       },
-      devicesCommandsCreate(deviceId, body, idempotencyKey) {
-        return request('POST', `/iot/devices/${deviceId}/commands`, {
+      devicesCommandsCreate(deviceId, body, idempotencyKey, options = {}) {
+        return request('POST', `/iot/devices/${encodeURIComponent(deviceId)}/commands`, {
           data: body,
           idempotencyKey,
+          signal: options.signal,
         }).then((response) => ({
           code: response.code,
           data: unwrapCommandAcceptance(response.data),
         }));
       },
-      pollCommandResult(deviceId, commandId) {
-        return pollCommandResult(deviceId, commandId);
+      pollCommandResult(deviceId, commandId, options = {}) {
+        return pollCommandResult(deviceId, commandId, options);
       },
     },
   };

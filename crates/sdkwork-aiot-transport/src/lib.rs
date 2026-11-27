@@ -14,6 +14,8 @@ use sdkwork_aiot_service_host::{
 };
 use sdkwork_aiot_service_host::{AiotGatewayPipelineResult, RuntimeProtocolError};
 
+pub const MAX_WEBSOCKET_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpStatus {
     Ok,
@@ -163,8 +165,13 @@ impl HttpResponse {
 
 pub fn build_health_response(component_name: &str, ready: bool) -> HttpResponse {
     let body = format!(r#"{{"component":"{component_name}","ready":{ready}}}"#);
+    let status = if ready {
+        HttpStatus::Ok
+    } else {
+        HttpStatus::ServiceUnavailable
+    };
 
-    HttpResponse::new(HttpStatus::Ok)
+    HttpResponse::new(status)
         .with_header("content-type", "application/json")
         .with_body(body)
 }
@@ -434,6 +441,15 @@ pub fn decode_websocket_frame_prefix(
             ))
         }
     };
+    if bytes[0] & 0x70 != 0 {
+        return Err(TransportError::new("transport.websocket.rsv_bit_set"));
+    }
+    let final_frame = bytes[0] & 0x80 != 0;
+    if !final_frame {
+        return Err(TransportError::new(
+            "transport.websocket.fragmented_frame_unsupported",
+        ));
+    }
 
     let masked = bytes[1] & 0x80 != 0;
     let mut offset = 2usize;
@@ -459,9 +475,24 @@ pub fn decode_websocket_frame_prefix(
             bytes[offset + 6],
             bytes[offset + 7],
         ]);
+        if extended & (1u64 << 63) != 0 {
+            return Err(TransportError::new("transport.websocket.frame_too_large"));
+        }
         length = usize::try_from(extended)
             .map_err(|_| TransportError::new("transport.websocket.frame_too_large"))?;
         offset += 8;
+    }
+    if length > MAX_WEBSOCKET_FRAME_BYTES {
+        return Err(TransportError::new("transport.websocket.frame_too_large"));
+    }
+    if matches!(
+        opcode,
+        WebSocketOpcode::Close | WebSocketOpcode::Ping | WebSocketOpcode::Pong
+    ) && length > 125
+    {
+        return Err(TransportError::new(
+            "transport.websocket.control_frame_too_large",
+        ));
     }
 
     let mask = if masked {
@@ -480,18 +511,21 @@ pub fn decode_websocket_frame_prefix(
         None
     };
 
-    if bytes.len() < offset + length {
+    let frame_end = offset
+        .checked_add(length)
+        .ok_or_else(|| TransportError::new("transport.websocket.frame_too_large"))?;
+    if bytes.len() < frame_end {
         return Err(TransportError::new("transport.websocket.incomplete_frame"));
     }
 
-    let mut payload = bytes[offset..offset + length].to_vec();
+    let mut payload = bytes[offset..frame_end].to_vec();
     if let Some(mask) = mask {
         for (index, byte) in payload.iter_mut().enumerate() {
             *byte ^= mask[index % 4];
         }
     }
 
-    Ok((WebSocketFrame { opcode, payload }, offset + length))
+    Ok((WebSocketFrame { opcode, payload }, frame_end))
 }
 
 #[derive(Clone)]

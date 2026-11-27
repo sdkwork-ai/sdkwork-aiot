@@ -12,24 +12,24 @@ const families = [
     familyName: 'sdkwork-aiot-app-sdk',
     authority: 'apis/app-api/iot/sdkwork-aiot-app-api.openapi.json',
     sdkgen: 'sdks/sdkwork-aiot-app-sdk/openapi/sdkwork-aiot-app-sdk.sdkgen.json',
+    derived: 'sdks/_generated-inputs/sdkwork-aiot-app-api.sdkgen.json',
     assembly: 'sdks/sdkwork-aiot-app-sdk/sdk-manifest.json',
     routeManifest: 'sdks/_route-manifests/app-api/sdkwork-aiot-app-api.route-manifest.json',
     typescriptRoot: 'sdks/sdkwork-aiot-app-sdk/sdkwork-aiot-app-sdk-typescript',
     apiSurface: 'app-api',
     packageName: '@sdkwork/aiot-app-sdk',
-    stripOpenApi: true,
   },
   {
     familyName: 'sdkwork-aiot-backend-sdk',
     authority: 'apis/backend-api/iot/sdkwork-aiot-backend-api.openapi.json',
     sdkgen: 'sdks/sdkwork-aiot-backend-sdk/openapi/sdkwork-aiot-backend-sdk.sdkgen.json',
+    derived: 'sdks/_generated-inputs/sdkwork-aiot-backend-api.sdkgen.json',
     assembly: 'sdks/sdkwork-aiot-backend-sdk/sdk-manifest.json',
     routeManifest:
       'sdks/_route-manifests/backend-api/sdkwork-aiot-admin-api.route-manifest.json',
     typescriptRoot: 'sdks/sdkwork-aiot-backend-sdk/sdkwork-aiot-backend-sdk-typescript',
     apiSurface: 'backend-api',
     packageName: '@sdkwork/aiot-backend-sdk',
-    stripOpenApi: false,
   },
 ];
 
@@ -105,6 +105,9 @@ function validateFamily(family) {
   if (!String(sdkgen.authoritySpec ?? '').includes('apis/')) {
     throw new Error(`${family.sdkgen} must reference apis/ authority input`);
   }
+  if (sdkgen.generationInputSpec !== family.derived.replace(/^sdks\//, '../../')) {
+    throw new Error(`${family.sdkgen} must reference derived generator input ${family.derived}`);
+  }
   if (sdkgen.packageName !== family.packageName) {
     throw new Error(`${family.sdkgen} packageName mismatch for ${family.familyName}`);
   }
@@ -154,22 +157,11 @@ function validateFamily(family) {
 function runGenerate(family) {
   const materialize = spawnSync(
     'node',
-    ['scripts/dev/sync-openapi-web-context.mjs'],
+    ['scripts/dev/sync-openapi-web-context.mjs', '--check'],
     { cwd: workspaceRoot, stdio: 'inherit' },
   );
   if (materialize.status !== 0) {
-    throw new Error('sync-openapi-web-context materialization failed');
-  }
-
-  if (family.stripOpenApi) {
-    const strip = spawnSync(
-      'node',
-      ['scripts/strip-openapi-context-headers.mjs'],
-      { cwd: workspaceRoot, stdio: 'inherit' },
-    );
-    if (strip.status !== 0) {
-      throw new Error('strip-openapi-context-headers failed');
-    }
+    throw new Error('sync-openapi-web-context materialization check failed');
   }
 
   const generate = spawnSync('pnpm', ['run', 'generate'], {

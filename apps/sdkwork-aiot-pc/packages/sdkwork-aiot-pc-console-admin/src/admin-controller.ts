@@ -17,6 +17,7 @@ import {
   createSdkworkAdminService,
   describeAdminServiceError,
   isSettingsRevisionConflict,
+  DEFAULT_ADMIN_DEVICE_PAGE_SIZE,
   type GetSdkworkAdminDevicesInput,
   type SdkworkAdminService,
 } from "./admin-service";
@@ -25,6 +26,7 @@ export interface SdkworkAdminControllerState {
   bulkResult?: SdkworkAdminBulkResult;
   bulkSelection: string[];
   devices: SdkworkAdminDevice[];
+  devicesPage: number;
   draftErrors: Record<string, string>;
   draftOverrides: Record<string, unknown>;
   healthFilter: SdkworkAdminDeviceHealth | "all";
@@ -33,6 +35,9 @@ export interface SdkworkAdminControllerState {
   hardwareToolNotice?: string;
   hardwareTools: SdkworkAdminHardwareTools | null;
   hardwareToolsError?: string;
+  hasMoreDevices: boolean;
+  hasMoreHistory: boolean;
+  historyPage: number;
   invokingHardwareTool?: string;
   history: SdkworkAdminSettingsHistoryEntry[];
   isApplyingBulk: boolean;
@@ -58,6 +63,8 @@ export interface SdkworkAdminController {
   clearOverride(settingKey: string): void;
   discardDraft(): void;
   getState(): SdkworkAdminControllerState;
+  loadMoreDevices(): Promise<void>;
+  loadMoreSettingsHistory(): Promise<void>;
   loadSettingsHistory(): Promise<void>;
   refreshDevices(input?: GetSdkworkAdminDevicesInput): Promise<SdkworkAdminControllerState>;
   refreshHardwareTools(): Promise<void>;
@@ -123,12 +130,16 @@ function emptyState(): SdkworkAdminControllerState {
   return {
     bulkSelection: [],
     devices: [],
+    devicesPage: 0,
     draftErrors: {},
     draftOverrides: {},
     healthFilter: "all",
     hardwareToolInvocation: null,
     hardwareTools: null,
+    hasMoreDevices: false,
+    hasMoreHistory: false,
     history: [],
+    historyPage: 0,
     isApplyingBulk: false,
     isBootstrapped: false,
     isLoadingDevices: false,
@@ -144,6 +155,33 @@ function emptyState(): SdkworkAdminControllerState {
   };
 }
 
+function resetSelectionState(deviceId: string | null): Partial<SdkworkAdminControllerState> {
+  return {
+    bulkResult: undefined,
+    draftErrors: {},
+    draftOverrides: {},
+    hardwareToolError: undefined,
+    hardwareToolInvocation: null,
+    hardwareToolNotice: undefined,
+    hardwareTools: null,
+    hardwareToolsError: undefined,
+    hasMoreHistory: false,
+    history: [],
+    historyPage: 0,
+    isApplyingBulk: false,
+    isLoadingHardwareTools: false,
+    isLoadingHistory: false,
+    isLoadingSettings: deviceId !== null,
+    isSaving: false,
+    invokingHardwareTool: undefined,
+    lastError: undefined,
+    notice: undefined,
+    revisionConflict: false,
+    selectedDeviceId: deviceId,
+    settings: null,
+  };
+}
+
 export function createSdkworkAdminController(
   options: CreateSdkworkAdminControllerOptions = {},
 ): SdkworkAdminController {
@@ -152,6 +190,10 @@ export function createSdkworkAdminController(
     : createSdkworkAdminService();
   const listeners = new Set<() => void>();
   let state = normalizeState({ ...emptyState(), ...options.initialState });
+  const deviceRevisions = new Map<string, string>();
+  let deviceRequestGeneration = 0;
+  let selectionRequestGeneration = 0;
+  let mutationRequestGeneration = 0;
 
   function emit(): void {
     listeners.forEach((listener) => listener());
@@ -167,7 +209,23 @@ export function createSdkworkAdminController(
     emit();
   }
 
+  function updateDeviceFilter(next: Partial<SdkworkAdminControllerState>): void {
+    const normalized = normalizeState({ ...state, ...next });
+    if (normalized.selectedDeviceId !== state.selectedDeviceId) {
+      selectionRequestGeneration += 1;
+      mutationRequestGeneration += 1;
+      setState({ ...next, ...resetSelectionState(normalized.selectedDeviceId) });
+      if (normalized.selectedDeviceId) {
+        void loadSettings(normalized.selectedDeviceId);
+        void loadHardwareTools(normalized.selectedDeviceId);
+      }
+      return;
+    }
+    setState(next);
+  }
+
   function applySettings(settings: SdkworkAdminDeviceSettings): void {
+    deviceRevisions.set(settings.deviceId, settings.revision);
     setState({
       draftErrors: {},
       draftOverrides: { ...settings.overrides },
@@ -177,21 +235,36 @@ export function createSdkworkAdminController(
     });
   }
 
-  async function loadHistory(deviceId: string | null): Promise<void> {
+  async function loadHistory(deviceId: string | null, append = false): Promise<void> {
+    const generation = selectionRequestGeneration;
     if (!deviceId) {
-      setState({ history: [], isLoadingHistory: false });
+      setState({ hasMoreHistory: false, history: [], historyPage: 0, isLoadingHistory: false });
       return;
     }
+    const pageNumber = append ? state.historyPage + 1 : 1;
     setState({ isLoadingHistory: true });
     try {
       const page = await service.listSettingsHistory(deviceId, {
-        page: 1,
+        page: pageNumber,
         pageSize: HISTORY_PAGE_SIZE,
       });
-      setState({ history: page.items, isLoadingHistory: false });
-    } catch (error) {
+      if (generation !== selectionRequestGeneration) {
+        return;
+      }
       setState({
-        history: [],
+        hasMoreHistory: page.hasMore,
+        history: append ? [...state.history, ...page.items] : page.items,
+        historyPage: page.page,
+        isLoadingHistory: false,
+      });
+    } catch (error) {
+      if (generation !== selectionRequestGeneration) {
+        return;
+      }
+      setState({
+        history: append ? state.history : [],
+        hasMoreHistory: append ? state.hasMoreHistory : false,
+        historyPage: append ? state.historyPage : 0,
         isLoadingHistory: false,
         lastError: describeAdminServiceError(error),
       });
@@ -199,6 +272,7 @@ export function createSdkworkAdminController(
   }
 
   async function loadHardwareTools(deviceId: string): Promise<void> {
+    const generation = selectionRequestGeneration;
     setState({
       hardwareToolError: undefined,
       hardwareToolInvocation: null,
@@ -209,8 +283,14 @@ export function createSdkworkAdminController(
     });
     try {
       const tools = await service.listHardwareTools(deviceId);
+      if (generation !== selectionRequestGeneration) {
+        return;
+      }
       setState({ hardwareTools: tools, isLoadingHardwareTools: false });
     } catch (error) {
+      if (generation !== selectionRequestGeneration) {
+        return;
+      }
       setState({
         hardwareTools: null,
         hardwareToolsError: describeAdminServiceError(error),
@@ -220,12 +300,28 @@ export function createSdkworkAdminController(
   }
 
   async function loadSettings(deviceId: string): Promise<void> {
+    const generation = selectionRequestGeneration;
+    const isCurrent = () => generation === selectionRequestGeneration;
     setState({ isLoadingSettings: true, lastError: undefined });
     try {
       const settings = await service.getDeviceSettings(deviceId);
+      if (!isCurrent()) {
+        return;
+      }
+      if (settings.deviceId !== deviceId) {
+        setState({
+          isLoadingSettings: false,
+          lastError: "The loaded settings do not belong to the selected device.",
+          settings: null,
+        });
+        return;
+      }
       applySettings(settings);
       await loadHistory(deviceId);
     } catch (error) {
+      if (!isCurrent()) {
+        return;
+      }
       setState({
         isLoadingSettings: false,
         lastError: describeAdminServiceError(error),
@@ -237,10 +333,16 @@ export function createSdkworkAdminController(
   return {
     async applyBulkToSelection() {
       const settings = state.settings;
-      const deviceIds = state.bulkSelection;
-      if (!settings || deviceIds.length === 0) {
+      const deviceIds = [...state.bulkSelection];
+      if (!settings || settings.deviceId !== state.selectedDeviceId || deviceIds.length === 0) {
         return false;
       }
+      const overrides = { ...state.draftOverrides };
+      const generation = ++mutationRequestGeneration;
+      const isCurrent = () =>
+        generation === mutationRequestGeneration
+        && state.selectedDeviceId === settings.deviceId
+        && state.settings?.deviceId === settings.deviceId;
       setState({
         bulkResult: undefined,
         isApplyingBulk: true,
@@ -248,11 +350,27 @@ export function createSdkworkAdminController(
         notice: undefined,
       });
       try {
-        const result = await service.bulkApplySettings({
-          items: deviceIds.map((deviceId) => ({
-            deviceId,
-            overrides: { ...state.draftOverrides },
-          })),
+        const items = [];
+        for (const deviceId of deviceIds) {
+          if (!isCurrent()) {
+            return false;
+          }
+          let expectedRevision = deviceRevisions.get(deviceId);
+          if (!expectedRevision) {
+            const current = await service.getDeviceSettings(deviceId);
+            expectedRevision = current.revision;
+            deviceRevisions.set(deviceId, expectedRevision);
+          }
+          items.push({ deviceId, expectedRevision, overrides: { ...overrides } });
+        }
+        const result = await service.bulkApplySettings({ items });
+        if (!isCurrent()) {
+          return false;
+        }
+        result.items.forEach((item) => {
+          if (item.revision) {
+            deviceRevisions.set(item.deviceId, item.revision);
+          }
         });
         setState({
           bulkResult: result,
@@ -261,11 +379,17 @@ export function createSdkworkAdminController(
         });
         if (deviceIds.includes(settings.deviceId)) {
           const refreshed = await service.getDeviceSettings(settings.deviceId);
+          if (!isCurrent()) {
+            return false;
+          }
           applySettings(refreshed);
           await loadHistory(settings.deviceId);
         }
-        return true;
+        return isCurrent();
       } catch (error) {
+        if (!isCurrent()) {
+          return false;
+        }
         setState({
           isApplyingBulk: false,
           lastError: describeAdminServiceError(error),
@@ -275,23 +399,44 @@ export function createSdkworkAdminController(
     },
 
     async bootstrap(input) {
+      const generation = ++deviceRequestGeneration;
       setState({ isLoadingDevices: true, lastError: undefined });
       try {
         const page = await service.listDevices(input);
+        if (generation !== deviceRequestGeneration) {
+          return state;
+        }
         const visibleDevices = deriveVisibleDevices(page.items, state.healthFilter, state.search);
         const selectedDeviceId = resolveSelectedDeviceId(visibleDevices, state.selectedDeviceId);
+        const selectionChanged = selectedDeviceId !== state.selectedDeviceId;
+        if (selectionChanged) {
+          selectionRequestGeneration += 1;
+          mutationRequestGeneration += 1;
+        }
         setState({
           devices: page.items,
+          devicesPage: page.page,
+          hasMoreDevices: page.hasMore,
           isBootstrapped: true,
           isLoadingDevices: false,
           selectedDeviceId,
+          ...(selectionChanged ? resetSelectionState(selectedDeviceId) : {}),
         });
         if (selectedDeviceId) {
           await loadSettings(selectedDeviceId);
+          if (
+            generation !== deviceRequestGeneration
+            || state.selectedDeviceId !== selectedDeviceId
+          ) {
+            return state;
+          }
           await loadHardwareTools(selectedDeviceId);
         }
         return state;
       } catch (error) {
+        if (generation !== deviceRequestGeneration) {
+          return state;
+        }
         setState({
           isLoadingDevices: false,
           lastError: describeAdminServiceError(error),
@@ -330,6 +475,46 @@ export function createSdkworkAdminController(
       return state;
     },
 
+    async loadMoreDevices() {
+      if (state.isLoadingDevices || !state.hasMoreDevices) {
+        return;
+      }
+      const generation = ++deviceRequestGeneration;
+      const nextPage = state.devicesPage + 1;
+      setState({ isLoadingDevices: true, lastError: undefined });
+      try {
+        const page = await service.listDevices({
+          page: nextPage,
+          pageSize: DEFAULT_ADMIN_DEVICE_PAGE_SIZE,
+        });
+        if (generation !== deviceRequestGeneration) {
+          return;
+        }
+        setState((current) => ({
+          devices: [...current.devices, ...page.items.filter((item) =>
+            !current.devices.some((device) => device.deviceId === item.deviceId),
+          )],
+          devicesPage: page.page,
+          hasMoreDevices: page.hasMore,
+          isLoadingDevices: false,
+        }));
+      } catch (error) {
+        if (generation === deviceRequestGeneration) {
+          setState({
+            isLoadingDevices: false,
+            lastError: describeAdminServiceError(error),
+          });
+        }
+      }
+    },
+
+    async loadMoreSettingsHistory() {
+      if (state.isLoadingHistory || !state.hasMoreHistory) {
+        return;
+      }
+      await loadHistory(state.selectedDeviceId, true);
+    },
+
     async loadSettingsHistory() {
       await loadHistory(state.selectedDeviceId);
     },
@@ -343,6 +528,9 @@ export function createSdkworkAdminController(
       if (!deviceId) {
         return false;
       }
+      const generation = selectionRequestGeneration;
+      const isCurrent = () =>
+        generation === selectionRequestGeneration && state.selectedDeviceId === deviceId;
       const parsed = parseHardwareToolArguments(argumentsText);
       if (!parsed.ok) {
         setState({
@@ -362,6 +550,9 @@ export function createSdkworkAdminController(
           toolName,
           parsed.value,
         );
+        if (!isCurrent()) {
+          return false;
+        }
         setState({
           hardwareToolInvocation: invocation,
           hardwareToolNotice: `${toolName} 调用完成`,
@@ -369,6 +560,9 @@ export function createSdkworkAdminController(
         });
         return true;
       } catch (error) {
+        if (!isCurrent()) {
+          return false;
+        }
         setState({
           hardwareToolError: describeAdminServiceError(error),
           invokingHardwareTool: undefined,
@@ -385,21 +579,33 @@ export function createSdkworkAdminController(
 
     async resetToDefaults() {
       const deviceId = state.selectedDeviceId;
-      if (!deviceId || !state.settings) {
+      if (!deviceId || !state.settings || state.settings.deviceId !== deviceId) {
         return false;
       }
+      const generation = ++mutationRequestGeneration;
+      const isCurrent = () =>
+        generation === mutationRequestGeneration && state.selectedDeviceId === deviceId;
       setState({ isSaving: true, lastError: undefined, notice: undefined });
       try {
         await service.resetDeviceSettings(deviceId);
         const settings = await service.getDeviceSettings(deviceId);
+        if (!isCurrent()) {
+          return false;
+        }
         applySettings(settings);
         await loadHistory(deviceId);
+        if (!isCurrent()) {
+          return false;
+        }
         setState({
           isSaving: false,
           notice: `已恢复继承默认值（revision ${settings.revision}）`,
         });
         return true;
       } catch (error) {
+        if (!isCurrent()) {
+          return false;
+        }
         setState({
           isSaving: false,
           lastError: describeAdminServiceError(error),
@@ -411,23 +617,35 @@ export function createSdkworkAdminController(
     async rollbackSettings(targetRevision) {
       const deviceId = state.selectedDeviceId;
       const settings = state.settings;
-      if (!deviceId || !settings) {
+      if (!deviceId || !settings || settings.deviceId !== deviceId) {
         return false;
       }
+      const generation = ++mutationRequestGeneration;
+      const isCurrent = () =>
+        generation === mutationRequestGeneration && state.selectedDeviceId === deviceId;
       setState({ isSaving: true, lastError: undefined, notice: undefined });
       try {
         const updated = await service.rollbackDeviceSettings(deviceId, {
           expectedRevision: settings.revision,
           targetRevision,
         });
+        if (!isCurrent()) {
+          return false;
+        }
         applySettings(updated);
         await loadHistory(deviceId);
+        if (!isCurrent()) {
+          return false;
+        }
         setState({
           isSaving: false,
           notice: `已回滚到 revision ${targetRevision}，并生成新 revision ${updated.revision}`,
         });
         return true;
       } catch (error) {
+        if (!isCurrent()) {
+          return false;
+        }
         if (isSettingsRevisionConflict(error)) {
           setState({
             isSaving: false,
@@ -436,6 +654,10 @@ export function createSdkworkAdminController(
           });
           try {
             const latest = await service.getDeviceSettings(deviceId);
+            if (!isCurrent()) {
+              return false;
+            }
+            deviceRevisions.set(deviceId, latest.revision);
             setState({ draftErrors: {}, settings: latest });
             await loadHistory(deviceId);
           } catch {
@@ -454,7 +676,7 @@ export function createSdkworkAdminController(
     async save() {
       const deviceId = state.selectedDeviceId;
       const settings = state.settings;
-      if (!deviceId || !settings) {
+      if (!deviceId || !settings || settings.deviceId !== deviceId) {
         return false;
       }
       const draftErrors = validateSettingsDraft(settings.definitions, state.draftOverrides);
@@ -462,21 +684,34 @@ export function createSdkworkAdminController(
         setState({ draftErrors });
         return false;
       }
+      const overrides = { ...state.draftOverrides };
+      const generation = ++mutationRequestGeneration;
+      const isCurrent = () =>
+        generation === mutationRequestGeneration && state.selectedDeviceId === deviceId;
       setState({ draftErrors: {}, isSaving: true, lastError: undefined, notice: undefined });
       try {
         const updated = await service.saveDeviceSettings(
           deviceId,
-          { overrides: state.draftOverrides },
+          { overrides },
           settings.revision,
         );
+        if (!isCurrent()) {
+          return false;
+        }
         applySettings(updated);
         await loadHistory(deviceId);
+        if (!isCurrent()) {
+          return false;
+        }
         setState({
           isSaving: false,
           notice: `设置已保存并下发到设备（revision ${updated.revision}，覆盖 ${countOverrides(updated.overrides)} 项）`,
         });
         return true;
       } catch (error) {
+        if (!isCurrent()) {
+          return false;
+        }
         if (isSettingsRevisionConflict(error)) {
           setState({
             isSaving: false,
@@ -485,6 +720,10 @@ export function createSdkworkAdminController(
           });
           try {
             const latest = await service.getDeviceSettings(deviceId);
+            if (!isCurrent()) {
+              return false;
+            }
+            deviceRevisions.set(deviceId, latest.revision);
             setState({ draftErrors: {}, settings: latest });
             await loadHistory(deviceId);
           } catch {
@@ -501,29 +740,19 @@ export function createSdkworkAdminController(
     },
 
     async selectDevice(deviceId) {
-      setState({
-        draftErrors: {},
-        draftOverrides: {},
-        hardwareToolError: undefined,
-        hardwareToolInvocation: null,
-        hardwareToolNotice: undefined,
-        hardwareTools: null,
-        hardwareToolsError: undefined,
-        history: [],
-        lastError: undefined,
-        notice: undefined,
-        revisionConflict: false,
-        selectedDeviceId: deviceId,
-        settings: null,
-      });
+      const generation = ++selectionRequestGeneration;
+      mutationRequestGeneration += 1;
+      setState(resetSelectionState(deviceId));
       await loadSettings(deviceId);
-      await loadHardwareTools(deviceId);
+      if (generation === selectionRequestGeneration) {
+        await loadHardwareTools(deviceId);
+      }
     },
 
     service,
 
     setHealthFilter(healthFilter) {
-      setState({ healthFilter });
+      updateDeviceFilter({ healthFilter });
     },
 
     setOverride(settingKey, value) {
@@ -540,7 +769,7 @@ export function createSdkworkAdminController(
     },
 
     setSearch(search) {
-      setState({ search });
+      updateDeviceFilter({ search });
     },
 
     subscribe(listener) {

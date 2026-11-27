@@ -11,10 +11,6 @@ export interface MediaResource {
   url?: string;
   publicUrl?: string;
   uri?: string;
-  objectBlobId?: string;
-  bucketId?: string;
-  objectKey?: string;
-  objectVersion?: string;
   fileName?: string;
   mimeType?: string;
   sizeBytes?: string;

@@ -1078,8 +1078,14 @@ impl AiotHealthCheck {
         self
     }
 
+    /// Returns false when the runtime is unready or a composed probe fails or panics.
+    /// Readiness is a fail-closed signal: a broken probe must never remove an
+    /// instance from traffic.
     pub fn is_ready(&self) -> bool {
-        self.ready && self.readiness_probe.as_ref().is_none_or(|probe| probe())
+        self.ready
+            && self.readiness_probe.as_ref().is_none_or(|probe| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| probe())).unwrap_or(false)
+            })
     }
 }
 
@@ -1298,6 +1304,21 @@ mod health_check_tests {
         assert!(health.is_ready());
 
         ready.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(!health.is_ready());
+    }
+
+    #[test]
+    fn panicking_readiness_probe_fails_closed() {
+        let health = AiotHealthCheck::ready("panicking-probe")
+            .with_readiness_probe(|| panic!("readiness backend unavailable"));
+        assert!(!health.is_ready());
+    }
+
+    #[test]
+    fn not_ready_component_does_not_evaluate_probes() {
+        let mut health = AiotHealthCheck::ready("not-ready-component")
+            .with_readiness_probe(|| panic!("probe must not run"));
+        health.ready = false;
         assert!(!health.is_ready());
     }
 }

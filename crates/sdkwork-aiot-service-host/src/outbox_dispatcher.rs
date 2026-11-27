@@ -124,7 +124,7 @@ impl<R: OutboxEventRepository> AiotOutboxDispatcher<R> {
                 Ok(()) => {
                     if self
                         .repository
-                        .mark_published(event.tenant_id, &event.event_id)
+                        .mark_published(event.tenant_id, &event.event_id, &event.claim_owner_token)
                         .is_ok()
                     {
                         published += 1;
@@ -134,6 +134,7 @@ impl<R: OutboxEventRepository> AiotOutboxDispatcher<R> {
                     let _ = self.repository.record_publish_failure(
                         event.tenant_id,
                         &event.event_id,
+                        &event.claim_owner_token,
                         self.config.max_attempts,
                     );
                 }
@@ -195,6 +196,7 @@ mod tests {
     struct InMemoryOutboxRepo {
         events: Mutex<Vec<AiotOutboxPendingEvent>>,
         statuses: Mutex<Vec<(i64, String, i64)>>,
+        claim_tokens: Mutex<Vec<String>>,
     }
 
     impl OutboxEventRepository for InMemoryOutboxRepo {
@@ -216,12 +218,17 @@ mod tests {
             &self,
             tenant_id: i64,
             event_id: &str,
+            claim_owner_token: &str,
         ) -> Result<(), OutboxEventRepositoryError> {
             self.statuses.lock().unwrap().push((
                 tenant_id,
                 event_id.to_string(),
                 OUTBOX_STATUS_PUBLISHED,
             ));
+            self.claim_tokens
+                .lock()
+                .unwrap()
+                .push(claim_owner_token.to_string());
             Ok(())
         }
 
@@ -229,6 +236,7 @@ mod tests {
             &self,
             tenant_id: i64,
             event_id: &str,
+            claim_owner_token: &str,
             _max_attempts: u32,
         ) -> Result<(), OutboxEventRepositoryError> {
             self.statuses.lock().unwrap().push((
@@ -236,6 +244,10 @@ mod tests {
                 event_id.to_string(),
                 OUTBOX_STATUS_PENDING,
             ));
+            self.claim_tokens
+                .lock()
+                .unwrap()
+                .push(claim_owner_token.to_string());
             Ok(())
         }
     }
@@ -254,6 +266,8 @@ mod tests {
             payload_json: "{}".to_string(),
             trace_id: None,
             attempt_count: 0,
+            claim_owner_token: "claim-token-001".to_string(),
+            claim_lease_expires_at: "2099-01-01T00:00:00Z".to_string(),
         };
         let error = publisher.publish(&event).expect_err("ftp must fail");
         assert!(error.contains("http://") || error.contains("https://"));
@@ -273,6 +287,8 @@ mod tests {
             payload_json: "{}".to_string(),
             trace_id: None,
             attempt_count: 0,
+            claim_owner_token: "claim-token-001".to_string(),
+            claim_lease_expires_at: "2099-01-01T00:00:00Z".to_string(),
         });
         let dispatcher = AiotOutboxDispatcher::new(
             repo.clone(),
@@ -282,5 +298,9 @@ mod tests {
         assert_eq!(dispatcher.run_once(), 1);
         assert_eq!(repo.pending_lag_count(), 0);
         assert_eq!(repo.statuses.lock().unwrap().len(), 1);
+        assert_eq!(
+            repo.claim_tokens.lock().unwrap().as_slice(),
+            ["claim-token-001"]
+        );
     }
 }

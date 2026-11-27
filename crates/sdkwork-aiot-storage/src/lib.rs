@@ -584,6 +584,11 @@ pub trait AiotCommandDeliveryRepository: Send + Sync {
         association: &AiotStorageAssociation,
         command_id: &str,
     ) -> Result<(), AiotCommandDeliveryRepositoryError>;
+    fn mark_failed(
+        &self,
+        association: &AiotStorageAssociation,
+        command_id: &str,
+    ) -> Result<(), AiotCommandDeliveryRepositoryError>;
 }
 
 pub trait AiotDeviceSessionRepository: Send + Sync {
@@ -1477,7 +1482,32 @@ impl AiotCommandDeliveryRepository for InMemoryAiotCommandDeliveryRepository {
         {
             return Err(AiotCommandDeliveryRepositoryError::CommandNotFound);
         }
+        if record.delivery_state != "pending" {
+            return Err(AiotCommandDeliveryRepositoryError::CommandNotFound);
+        }
         record.delivery_state = "delivered".to_string();
+        Ok(())
+    }
+
+    fn mark_failed(
+        &self,
+        association: &AiotStorageAssociation,
+        command_id: &str,
+    ) -> Result<(), AiotCommandDeliveryRepositoryError> {
+        let mut state = self
+            .state
+            .lock()
+            .expect("in-memory command delivery repo poisoned");
+        let Some(record) = state.deliveries.get_mut(command_id) else {
+            return Err(AiotCommandDeliveryRepositoryError::CommandNotFound);
+        };
+        if record.tenant_id != association.tenant_id
+            || record.organization_id != association.organization_id
+            || record.delivery_state != "pending"
+        {
+            return Err(AiotCommandDeliveryRepositoryError::CommandNotFound);
+        }
+        record.delivery_state = "failed".to_string();
         Ok(())
     }
 }

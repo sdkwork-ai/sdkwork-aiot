@@ -715,6 +715,7 @@
       },
       "method": "POST",
       "operationId": "devices.create",
+      "idempotent": true,
       "ownership": {
         "apiAuthority": "sdkwork-aiot-backend-api",
         "owner": "sdkwork-aiot"
@@ -782,6 +783,7 @@
       },
       "method": "PUT",
       "operationId": "devices.update",
+      "idempotent": true,
       "ownership": {
         "apiAuthority": "sdkwork-aiot-backend-api",
         "owner": "sdkwork-aiot"
@@ -915,6 +917,7 @@
       },
       "method": "POST",
       "operationId": "devices.credentials.create",
+      "idempotent": true,
       "ownership": {
         "apiAuthority": "sdkwork-aiot-backend-api",
         "owner": "sdkwork-aiot"
@@ -1545,6 +1548,7 @@
       },
       "method": "POST",
       "operationId": "firmwareArtifacts.create",
+      "idempotent": true,
       "ownership": {
         "apiAuthority": "sdkwork-aiot-backend-api",
         "owner": "sdkwork-aiot"
@@ -1710,6 +1714,7 @@
       },
       "method": "POST",
       "operationId": "firmwareRollouts.create",
+      "idempotent": true,
       "ownership": {
         "apiAuthority": "sdkwork-aiot-backend-api",
         "owner": "sdkwork-aiot"

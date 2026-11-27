@@ -3,7 +3,8 @@ use cloudrouter_open_sdk::{
 };
 use sdkwork_aiot_adapter_xiaozhi::decode_xiaozhi_opus_uplink_to_wav;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::future::Future;
+use std::sync::{Arc, OnceLock};
 
 use crate::cloud_router::map_sdk_error;
 use crate::config::IntelligenceConfig;
@@ -171,11 +172,10 @@ impl KernelSpeechPipeline {
             response_format: Some("json".to_string()),
         };
         let cloud = Arc::clone(&self.cloud);
-        let transcription = tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current()
-                .block_on(async move { cloud.audio().create_transcription(&request).await })
-        })
-        .map_err(map_sdk_error)?;
+        let transcription = block_on_cloud(
+            async move { cloud.audio().create_transcription(&request).await },
+            map_sdk_error,
+        )?;
         let text = transcription.text.trim().to_string();
         if text.is_empty() {
             return Err("ASR returned empty transcription".to_string());
@@ -195,20 +195,51 @@ impl KernelSpeechPipeline {
             response_format: Some(self.config.tts_response_format.clone()),
             speed: None,
             stream_format: None,
-            ..Default::default()
         };
         let cloud = Arc::clone(&self.cloud);
-        let raw = tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current()
-                .block_on(async move { cloud.audio().create_speech(&request).await })
-        })
-        .map_err(map_sdk_error)?;
+        let raw = block_on_cloud(
+            async move { cloud.audio().create_speech(&request).await },
+            map_sdk_error,
+        )?;
         Ok(crate::cloud_router::ProviderTtsAudio {
             format: self.config.tts_response_format.clone(),
             sample_rate: self.config.tts_sample_rate,
             bytes: raw,
         })
     }
+}
+
+fn block_on_cloud<F, T, E>(future: F, map_error: impl FnOnce(E) -> String) -> Result<T, String>
+where
+    F: Future<Output = Result<T, E>>,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(|| handle.block_on(future)).map_err(map_error)
+        }
+        Ok(_) => Err(
+            "cloud speech calls require a multi-thread runtime or a synchronous worker thread"
+                .to_string(),
+        ),
+        Err(_) => cloud_runtime()?.block_on(future).map_err(map_error),
+    }
+}
+
+fn cloud_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    static RUNTIME: OnceLock<Result<Arc<tokio::runtime::Runtime>, String>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("aiot-cloud-speech")
+                .enable_all()
+                .build()
+                .map(Arc::new)
+                .map_err(|error| format!("cloud speech runtime initialization failed: {error}"))
+        })
+        .as_ref()
+        .map(|runtime| runtime.as_ref())
+        .map_err(Clone::clone)
 }
 
 #[cfg(test)]

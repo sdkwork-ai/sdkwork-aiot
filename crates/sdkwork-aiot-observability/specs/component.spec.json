@@ -58,7 +58,13 @@
     "routeManifest": null,
     "sdkClients": [],
     "events": [],
-    "configKeys": []
+    "configKeys": [
+      "SDKWORK_AIOT_OTLP_ENDPOINT",
+      "SDKWORK_AIOT_OTLP_TIMEOUT_MS",
+      "SDKWORK_AIOT_OTLP_CONNECT_TIMEOUT_MS",
+      "SDKWORK_AIOT_OTLP_MAX_RESPONSE_BYTES",
+      "SDKWORK_AIOT_OTLP_EXPORT_QUEUE_CAPACITY"
+    ]
   },
   "verification": {
     "commands": [

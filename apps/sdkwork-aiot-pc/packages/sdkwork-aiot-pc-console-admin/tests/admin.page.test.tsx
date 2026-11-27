@@ -121,6 +121,7 @@ function createService(): SdkworkAdminService {
       total: DEVICES.length,
     })),
     listSettingsHistory: vi.fn(async () => ({
+      hasMore: false,
       items: [
         {
           action: "update" as const,
@@ -138,6 +139,8 @@ function createService(): SdkworkAdminService {
           updatedAt: "2026-11-12T00:00:00Z",
         },
       ],
+      page: 1,
+      pageSize: 20,
       total: 2,
     })),
     resetDeviceSettings: vi.fn(async () => undefined),
@@ -193,6 +196,56 @@ describe("sdkwork-aiot-pc-console-admin page", () => {
     });
     expect(await screen.findByText(/设置已更新/)).toBeInTheDocument();
     expect(await screen.findByText(/覆盖 1 项/)).toBeInTheDocument();
+  });
+
+  it("offers server-backed load-more controls for devices and revision history", async () => {
+    const service = createService();
+    vi.mocked(service.listDevices)
+      .mockResolvedValueOnce({ hasMore: true, items: DEVICES, page: 1, pageSize: 50 })
+      .mockResolvedValueOnce({
+        hasMore: false,
+        items: [{ ...DEVICES[0], deviceId: "device-c", displayName: "Office Speaker" }],
+        page: 2,
+        pageSize: 50,
+      });
+    vi.mocked(service.listSettingsHistory)
+      .mockResolvedValueOnce({
+        hasMore: true,
+        items: [{
+          action: "update",
+          changedKeys: [],
+          overrides: {},
+          revision: "2",
+          updatedAt: "2026-11-12T02:00:00Z",
+        }],
+        page: 1,
+        pageSize: 20,
+      })
+      .mockResolvedValueOnce({
+        hasMore: false,
+        items: [{
+          action: "update",
+          changedKeys: [],
+          overrides: {},
+          revision: "1",
+          updatedAt: "2026-11-12T01:00:00Z",
+        }],
+        page: 2,
+        pageSize: 20,
+      });
+    const controller = createSdkworkAdminController({ service });
+    renderPage(controller);
+
+    fireEvent.click(await screen.findByRole("button", { name: "加载更多设备" }));
+    expect(await screen.findByRole("button", { name: /Office Speaker/ })).toBeInTheDocument();
+    expect(service.listDevices).toHaveBeenLastCalledWith({ page: 2, pageSize: 50 });
+
+    fireEvent.click(await screen.findByRole("button", { name: "加载更多历史" }));
+    expect(await screen.findByText("r1")).toBeInTheDocument();
+    expect(service.listSettingsHistory).toHaveBeenLastCalledWith("device-a", {
+      page: 2,
+      pageSize: 20,
+    });
   });
 
   it("shows validation feedback without calling the admin API", async () => {
@@ -273,8 +326,8 @@ describe("sdkwork-aiot-pc-console-admin page", () => {
     await waitFor(() => {
       expect(service.bulkApplySettings).toHaveBeenCalledWith({
         items: [
-          { deviceId: "device-a", overrides: { "audio.volume": 45 } },
-          { deviceId: "device-b", overrides: { "audio.volume": 45 } },
+          { deviceId: "device-a", expectedRevision: "0", overrides: { "audio.volume": 45 } },
+          { deviceId: "device-b", expectedRevision: "0", overrides: { "audio.volume": 45 } },
         ],
       });
     });

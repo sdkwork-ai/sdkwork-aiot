@@ -17,6 +17,7 @@ export interface SdkworkDeviceSettingsEditorProps {
   disabled?: boolean;
   draftErrors: Record<string, string>;
   draftOverrides: Record<string, unknown>;
+  hasMoreHistory?: boolean;
   history: SdkworkAdminSettingsHistoryEntry[];
   isLoadingHistory: boolean;
   isSaving: boolean;
@@ -24,6 +25,7 @@ export interface SdkworkDeviceSettingsEditorProps {
   notice?: string;
   onClear: (settingKey: string) => void;
   onDiscard: () => void;
+  onLoadMoreHistory?: () => Promise<void> | void;
   onReset: () => Promise<boolean> | void;
   onRollback: (revision: string) => void;
   onSave: () => Promise<boolean> | void;
@@ -107,6 +109,7 @@ export function SdkworkDeviceSettingsEditor({
   disabled = false,
   draftErrors,
   draftOverrides,
+  hasMoreHistory = false,
   history,
   isLoadingHistory,
   isSaving,
@@ -114,6 +117,7 @@ export function SdkworkDeviceSettingsEditor({
   notice,
   onClear,
   onDiscard,
+  onLoadMoreHistory,
   onReset,
   onRollback,
   onSave,
@@ -366,7 +370,7 @@ export function SdkworkDeviceSettingsEditor({
             变更历史
           </h3>
           <span className="text-xs text-[var(--sdk-color-text-secondary)]">
-            共 {history.length} 个 revision
+            已加载 {history.length} 个 revision
           </span>
         </div>
 
@@ -423,6 +427,17 @@ export function SdkworkDeviceSettingsEditor({
             );
           })}
         </ul>
+        {hasMoreHistory ? (
+          <Button
+            className="mt-3 w-full"
+            disabled={isLoadingHistory}
+            onClick={() => void onLoadMoreHistory?.()}
+            type="button"
+            variant="outline"
+          >
+            {isLoadingHistory ? "加载历史中…" : "加载更多历史"}
+          </Button>
+        ) : null}
       </section>
     </section>
   );

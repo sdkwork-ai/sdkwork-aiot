@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Mic, MicOff, MessageSquare, Volume2 } from 'lucide-react';
 import { Button, LoadingBlock, StatusNotice } from '@sdkwork/ui-pc-react';
 
@@ -23,17 +23,43 @@ export function SdkworkVoicePage({ service: serviceProp }: SdkworkVoicePageProps
   const [isListening, setIsListening] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const mounted = useRef(false);
+  const catalogGeneration = useRef(0);
 
   const refresh = useCallback(async () => {
+    if (!mounted.current) {
+      return;
+    }
+    const generation = ++catalogGeneration.current;
     setIsLoading(true);
     setError(null);
     try {
-      setCatalog(await service.getCatalog());
+      const nextCatalog = await service.getCatalog();
+      if (mounted.current && generation === catalogGeneration.current) {
+        setCatalog(nextCatalog);
+        setIsSpeaking(nextCatalog.isSpeaking);
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '加载语音设备失败');
+      if (mounted.current && generation === catalogGeneration.current) {
+        setError(cause instanceof Error ? cause.message : '加载语音设备失败');
+      }
     } finally {
-      setIsLoading(false);
+      if (mounted.current && generation === catalogGeneration.current) {
+        setIsLoading(false);
+      }
     }
+  }, [service]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      catalogGeneration.current += 1;
+      service.stopListening();
+      if (typeof window !== 'undefined') {
+        window.speechSynthesis?.cancel();
+      }
+    };
   }, [service]);
 
   useEffect(() => {
@@ -49,14 +75,19 @@ export function SdkworkVoicePage({ service: serviceProp }: SdkworkVoicePageProps
     setError(null);
     try {
       await service.runDialogueTurn(draft.trim());
+      if (!mounted.current) {
+        return;
+      }
       setDraft('');
-      const nextCatalog = await service.getCatalog();
-      setCatalog(nextCatalog);
-      setIsSpeaking(nextCatalog.isSpeaking);
+      await refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '语音对话失败');
+      if (mounted.current && !(cause instanceof Error && cause.name === 'AbortError')) {
+        setError(cause instanceof Error ? cause.message : '语音对话失败');
+      }
     } finally {
-      setIsSending(false);
+      if (mounted.current) {
+        setIsSending(false);
+      }
     }
   };
 
@@ -71,6 +102,9 @@ export function SdkworkVoicePage({ service: serviceProp }: SdkworkVoicePageProps
     setError(null);
     try {
       await service.startListening((text, isFinal) => {
+        if (!mounted.current) {
+          return;
+        }
         setDraft(text);
         if (isFinal) {
           setIsListening(false);
@@ -78,20 +112,27 @@ export function SdkworkVoicePage({ service: serviceProp }: SdkworkVoicePageProps
       }, {
         autoRunDialogue: true,
         onDialogueComplete: () => {
+          if (!mounted.current) {
+            return;
+          }
           setIsListening(false);
-          void service.getCatalog().then((next) => {
-            setCatalog(next);
-            setIsSpeaking(next.isSpeaking);
-          });
+          void refresh();
         },
         onDialogueError: (cause) => {
-          setIsListening(false);
-          setError(cause.message);
+          if (mounted.current) {
+            setIsListening(false);
+            setError(cause.message);
+          }
         },
       });
+      if (!mounted.current) {
+        service.stopListening();
+      }
     } catch (cause) {
-      setIsListening(false);
-      setError(cause instanceof Error ? cause.message : '语音识别启动失败');
+      if (mounted.current) {
+        setIsListening(false);
+        setError(cause instanceof Error ? cause.message : '语音识别启动失败');
+      }
     }
   };
 

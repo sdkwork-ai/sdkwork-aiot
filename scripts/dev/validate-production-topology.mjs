@@ -11,7 +11,7 @@ const MIN_SECRET_LENGTH = 32;
 const FORBIDDEN_LEGACY_DEVICE_TOKEN = 'device-token';
 const DEPLOY_INJECT_PREFIX = 'DEPLOY_INJECT:';
 
-function parseEnvFile(content) {
+export function parseEnvFile(content) {
   const values = new Map();
   for (const line of content.split(/\r?\n/u)) {
     const trimmed = line.trim();
@@ -41,6 +41,16 @@ function requireDeployInjectPlaceholder(fileName, values, key) {
   );
 }
 
+function requireSecretFile(values, key, canonicalPath) {
+  const value = values.get(key);
+  assert.ok(
+    typeof value === 'string' && path.posix.isAbsolute(value),
+    `${key} must be an absolute secret-file path`,
+  );
+  assert.equal(value, canonicalPath, `${key} must use ${canonicalPath}`);
+  assert.equal(values.has(key.replace(/_FILE$/u, '')), false, `${key.replace(/_FILE$/u, '')} must not be set inline`);
+}
+
 function validatePersistence(fileName, values) {
   const expected = new Map([
     ['SDKWORK_DATABASE_ENGINE', 'postgresql'],
@@ -58,7 +68,7 @@ function validatePersistence(fileName, values) {
     values.get('SDKWORK_DATABASE_HOST')?.startsWith(DEPLOY_INJECT_PREFIX),
     `${fileName} must inject SDKWORK_DATABASE_HOST at deployment time`,
   );
-  requireDeployInjectPlaceholder(fileName, values, 'SDKWORK_DATABASE_PASSWORD');
+  requireSecretFile(values, 'SDKWORK_DATABASE_PASSWORD_FILE', '/etc/sdkwork/database/database.secret');
 
   for (const key of values.keys()) {
     assert.doesNotMatch(
@@ -87,7 +97,7 @@ function validateIntelligenceWhenEnabled(fileName, values) {
   requireDeployInjectPlaceholder(fileName, values, 'SDKWORK_CLOUDROUTER_API_KEY');
 }
 
-function validateProductionProfile(fileName, values) {
+export function validateProductionProfile(fileName, values) {
   assert.equal(
     values.get('SDKWORK_AIOT_ENVIRONMENT'),
     'production',
@@ -99,6 +109,14 @@ function validateProductionProfile(fileName, values) {
     `${fileName} must not enable SDKWORK_AIOT_DEV_MODE in production`,
   );
   validatePersistence(fileName, values);
+  if (fileName === 'standalone.production.env') {
+    assert.ok(
+      values.get('SDKWORK_WEB_FRAMEWORK_REDIS_URL')?.startsWith(DEPLOY_INJECT_PREFIX),
+      `${fileName} must inject SDKWORK_WEB_FRAMEWORK_REDIS_URL at deployment time`,
+    );
+    requireSecretFile(values, 'SDKWORK_WEB_FRAMEWORK_REDIS_PASSWORD_FILE', '/etc/sdkwork/redis/redis.secret');
+    assert.equal(values.has('SDKWORK_WEB_FRAMEWORK_REDIS_PASSWORD'), false, `${fileName} must not set the Redis password inline`);
+  }
   assert.equal(
     values.get('SDKWORK_AIOT_OUTBOX_DISPATCHER_ENABLED'),
     '1',
@@ -133,17 +151,23 @@ function validateProductionProfile(fileName, values) {
   );
 }
 
-const productionProfiles = fs
-  .readdirSync(topologyDir)
-  .filter((fileName) => fileName.endsWith('.production.env'));
+function main() {
+  const productionProfiles = fs
+    .readdirSync(topologyDir)
+    .filter((fileName) => fileName.endsWith('.production.env'));
 
-assert.ok(productionProfiles.length >= 2, 'expected self-hosted and cloud production profiles');
+  assert.ok(productionProfiles.length >= 2, 'expected self-hosted and cloud production profiles');
 
-for (const fileName of productionProfiles) {
-  const content = fs.readFileSync(path.join(topologyDir, fileName), 'utf8');
-  validateProductionProfile(fileName, parseEnvFile(content));
+  for (const fileName of productionProfiles) {
+    const content = fs.readFileSync(path.join(topologyDir, fileName), 'utf8');
+    validateProductionProfile(fileName, parseEnvFile(content));
+  }
+
+  console.log(
+    `[validate-production-topology] ok (${productionProfiles.length} production profiles)`,
+  );
 }
 
-console.log(
-  `[validate-production-topology] ok (${productionProfiles.length} production profiles)`,
-);
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

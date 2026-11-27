@@ -25,7 +25,7 @@
     "@sdkwork/utils": "^0.11.0"
   },
   "scripts": {
-    "generate": "node ../../../scripts/strip-openapi-context-headers.mjs && node ../../../tools/run-sdkgen.mjs generate -i ../../../apis/app-api/iot/sdkwork-aiot-app-api.openapi.json -o generated/server-openapi -n sdkwork-aiot-app-sdk -t app -l typescript --package-name \"@sdkwork/aiot-app-sdk\" --api-prefix \"/app/v3/api\" --sdk-version 0.1.0 --standard-profile sdkwork-v3",
+    "generate": "node ../../../scripts/strip-openapi-context-headers.mjs --input ../../../apis/app-api/iot/sdkwork-aiot-app-api.openapi.json --output ../../_generated-inputs/sdkwork-aiot-app-api.sdkgen.json && node ../../../tools/run-sdkgen.mjs generate -i ../../_generated-inputs/sdkwork-aiot-app-api.sdkgen.json -o generated/server-openapi -n sdkwork-aiot-app-sdk -t app -l typescript --package-name \"@sdkwork/aiot-app-sdk\" --api-prefix \"/app/v3/api\" --sdk-version 0.1.0 --standard-profile sdkwork-v3",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

@@ -17,7 +17,7 @@
   "title": "SDKWork AIoT Backend API SDK",
   "apiVersion": "0.1.0",
   "authoritySpec": "../../apis/backend-api/iot/sdkwork-aiot-backend-api.openapi.json",
-  "generationInputSpec": "../../apis/backend-api/iot/sdkwork-aiot-backend-api.openapi.json",
+  "generationInputSpec": "../_generated-inputs/sdkwork-aiot-backend-api.sdkgen.json",
   "discoverySurface": {
     "sdkTarget": "backend",
     "apiPrefix": "/backend/v3/api/iot",

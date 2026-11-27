@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -11,10 +12,12 @@ use crate::{
     WebSocketSessionReply,
 };
 use rumqttc::{Client, Event, Incoming, MqttOptions, QoS};
-use sdkwork_aiot_adapter_xiaozhi::{CLIENT_ID_HEADER, DEVICE_ID_HEADER};
+use sdkwork_aiot_adapter_xiaozhi::{CLIENT_ID_HEADER, DEVICE_ID_HEADER, PROTOCOL_VERSION_HEADER};
 
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const XIAOZHI_WEBSOCKET_READ_POLL_TIMEOUT: Duration = Duration::from_millis(200);
+const XIAOZHI_WEBSOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const XIAOZHI_WEBSOCKET_COMMAND_QUEUE_CAPACITY: usize = 32;
 const XIAOZHI_WEBSOCKET_IDLE_TIMEOUT: Duration = Duration::from_secs(125);
 const DEFAULT_MQTT_KEEPALIVE_SECONDS: u64 = 30;
 const DEFAULT_MQTT_QUEUE_CAPACITY: usize = 16;
@@ -26,6 +29,17 @@ const DEFAULT_MQTT_PUBLISH_RETRY_ATTEMPTS: u32 = 2;
 const DEFAULT_MQTT_PUBLISH_RETRY_DELAY_MILLIS: u64 = 100;
 const DEFAULT_BRIDGE_STATS_LOG_INTERVAL_SECONDS: u64 = 30;
 const DEFAULT_MQTT_MAX_OUTBOUND_PER_EVENT: usize = 8;
+const DEFAULT_MAX_MQTT_SESSIONS: usize = 10_000;
+const ENV_MAX_MQTT_SESSIONS: &str = "SDKWORK_AIOT_DEVICE_EDGE_MAX_MQTT_SESSIONS";
+const DEFAULT_MAX_TCP_CONNECTIONS: usize = 256;
+const ENV_MAX_TCP_CONNECTIONS: &str = "SDKWORK_AIOT_DEVICE_EDGE_MAX_TCP_CONNECTIONS";
+
+fn max_mqtt_sessions() -> usize {
+    env_u64(ENV_MAX_MQTT_SESSIONS, DEFAULT_MAX_MQTT_SESSIONS as u64)
+        .try_into()
+        .unwrap_or(usize::MAX)
+        .max(1)
+}
 const MAX_WEBSOCKET_FRAME_BUFFER_BYTES: usize = 1_048_576;
 const BRIDGE_STATS_PATH: &str = "/internal/bridge/stats";
 const BRIDGE_METRICS_PATH: &str = "/internal/bridge/metrics";
@@ -71,6 +85,53 @@ impl DeviceEdgeRuntimeHandle {
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
+    }
+}
+
+struct TcpConnectionSlots {
+    active: AtomicUsize,
+    limit: NonZeroUsize,
+}
+
+impl TcpConnectionSlots {
+    fn new(limit: usize) -> Self {
+        Self {
+            active: AtomicUsize::new(0),
+            limit: NonZeroUsize::new(limit.max(1)).unwrap_or(NonZeroUsize::MIN),
+        }
+    }
+
+    fn try_acquire(slots: &Arc<Self>) -> Option<TcpConnectionSlotGuard> {
+        let mut active = slots.active.load(Ordering::Relaxed);
+        loop {
+            if active >= slots.limit.get() {
+                return None;
+            }
+            match slots.active.compare_exchange_weak(
+                active,
+                active + 1,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    return Some(TcpConnectionSlotGuard {
+                        slots: Arc::clone(slots),
+                    });
+                }
+                Err(current) => active = current,
+            }
+        }
+    }
+}
+
+#[must_use = "dropping the guard releases its TCP connection slot"]
+struct TcpConnectionSlotGuard {
+    slots: Arc<TcpConnectionSlots>,
+}
+
+impl Drop for TcpConnectionSlotGuard {
+    fn drop(&mut self) {
+        self.slots.active.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -158,6 +219,10 @@ fn run_device_edge_runtime(
     }
 
     let server = Arc::new(server);
+    let tcp_connection_slots = Arc::new(TcpConnectionSlots::new(env_usize(
+        ENV_MAX_TCP_CONNECTIONS,
+        DEFAULT_MAX_TCP_CONNECTIONS,
+    )));
     let active_ws_connections = Arc::new(AtomicU64::new(0));
     crate::start_outbox_dispatcher_worker(Arc::clone(&running), Arc::clone(&outbox_lag));
     crate::start_command_delivery_worker(Arc::clone(&running));
@@ -197,8 +262,8 @@ fn run_device_edge_runtime(
     let _ = ready.send(Ok(()));
 
     while running.load(Ordering::Relaxed) {
-        let stream = match listener.accept() {
-            Ok((stream, _peer)) => stream,
+        let (stream, peer) = match listener.accept() {
+            Ok((stream, peer)) => (stream, peer),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
@@ -210,6 +275,16 @@ fn run_device_edge_runtime(
             }
         };
 
+        let Some(connection_slot) = TcpConnectionSlots::try_acquire(&tcp_connection_slots) else {
+            // Closing without writing keeps a saturated listener's accept loop nonblocking.
+            eprintln!(
+                "sdkwork-aiot-device-edge-runtime tcp_connection_limit_reached peer={peer} limit={}",
+                tcp_connection_slots.limit.get()
+            );
+            drop(stream);
+            continue;
+        };
+
         let server = Arc::clone(&server);
         let session_options = session_options.clone();
         let context = ClientConnectionContext {
@@ -219,9 +294,19 @@ fn run_device_edge_runtime(
             active_ws_connections: Arc::clone(&active_ws_connections),
             outbox_lag: Arc::clone(&outbox_lag),
         };
-        std::thread::spawn(move || {
-            handle_client_connection(&server, &session_options, stream, context)
-        });
+        let result = std::thread::Builder::new()
+            .name("sdkwork-aiot-device-edge-client".to_string())
+            .spawn(move || {
+                // The detached runtime thread owns the slot until normal exit or unwinding.
+                let _connection_slot = connection_slot;
+                handle_client_connection(&server, &session_options, stream, context)
+            });
+        if let Err(error) = result {
+            // The failed spawn drops its closure and guard, returning the slot immediately.
+            eprintln!(
+                "sdkwork-aiot-device-edge-runtime client_spawn_error peer={peer} error={error}"
+            );
+        }
     }
     Ok(())
 }
@@ -366,12 +451,14 @@ impl ManagedMqttUdpSession {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SessionState {
     sessions: HashMap<String, ManagedMqttUdpSession>,
+    max_sessions: usize,
 }
 
 impl SessionState {
     fn new() -> Self {
         Self {
             sessions: HashMap::new(),
+            max_sessions: max_mqtt_sessions(),
         }
     }
 
@@ -387,6 +474,23 @@ impl SessionState {
             .sessions
             .get(&session_key)
             .and_then(|managed| managed.udp_peer);
+        if !self.sessions.contains_key(&session_key) {
+            while self.sessions.len() >= self.max_sessions.max(1) {
+                let oldest = self
+                    .sessions
+                    .iter()
+                    .min_by_key(|(_, managed)| managed.last_activity_millis)
+                    .map(|(key, _)| key.clone());
+                let Some(oldest_key) = oldest else {
+                    break;
+                };
+                if self.sessions.remove(&oldest_key).is_some() {
+                    eprintln!(
+                        "sdkwork-aiot-device-edge-runtime mqtt_session_evicted reason=capacity session_key={oldest_key}"
+                    );
+                }
+            }
+        }
         let mut managed = ManagedMqttUdpSession::new(session);
         managed.udp_peer = udp_peer;
         self.sessions.insert(session_key, managed);
@@ -910,12 +1014,6 @@ fn run_mqtt_bridge_loop(
                     next_session,
                 );
                 let udp_peer = bridge_udp_peer_for_session(&session_state, session_key.as_deref());
-                send_bridge_udp_packets(
-                    udp_socket.as_ref(),
-                    udp_peer,
-                    &reply.outbound_udp_packets,
-                    stats.as_ref(),
-                );
                 publish_bridge_json_messages(
                     &client,
                     &config.publish_topic,
@@ -924,6 +1022,12 @@ fn run_mqtt_bridge_loop(
                     config.publish_retry_delay,
                     config.publish_drop_cooldown,
                     config.max_outbound_per_event,
+                    stats.as_ref(),
+                );
+                send_bridge_udp_packets(
+                    udp_socket.as_ref(),
+                    udp_peer,
+                    &reply.outbound_udp_packets,
                     stats.as_ref(),
                 );
             }
@@ -1023,20 +1127,21 @@ fn run_udp_bridge_loop(
             }
         }
 
-        if let Some(action) = uplink_action {
+        if let Some(mut action) = uplink_action {
             apply_bridge_session_state(
                 &session_state,
                 Some(action.session_key.as_str()),
                 &action.reply,
                 Some(action.session),
             );
+            let outbound_udp_packets = std::mem::take(&mut action.reply.outbound_udp_packets);
+            mqtt_publisher.publish_reply(action.reply, stats.as_ref());
             send_bridge_udp_packets(
                 udp_socket.as_ref(),
                 Some(action.peer),
-                &action.reply.outbound_udp_packets,
+                &outbound_udp_packets,
                 stats.as_ref(),
             );
-            mqtt_publisher.publish_reply(action.reply, stats.as_ref());
             stats.udp_uplink_replies.fetch_add(1, Ordering::Relaxed);
             continue;
         }
@@ -1181,6 +1286,12 @@ fn handle_client_connection(
                 return;
             }
 
+            // The session owns the stream, so the write timeout lasts until close.
+            if let Err(error) = stream.set_write_timeout(Some(XIAOZHI_WEBSOCKET_WRITE_TIMEOUT)) {
+                eprintln!("sdkwork-aiot-device-edge-runtime websocket_write_timeout_error={error}");
+                return;
+            }
+
             match sdkwork_aiot_transport::build_websocket_handshake_response(&request) {
                 Ok(response) => {
                     let response = format_response(&response);
@@ -1250,12 +1361,21 @@ fn handle_xiaozhi_websocket_session(
         .filter(|value| !value.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| device_id.clone());
-    let (command_outbound_tx, command_outbound_rx) =
-        std::sync::mpsc::channel::<Vec<WebSocketSessionReply>>();
+    let (command_outbound_tx, command_outbound_rx) = std::sync::mpsc::sync_channel::<
+        Vec<WebSocketSessionReply>,
+    >(XIAOZHI_WEBSOCKET_COMMAND_QUEUE_CAPACITY);
+    let mut command_outbound_tx = Some(command_outbound_tx);
     if !device_id.is_empty() {
         let association = crate::resolve_device_storage_association(request, session_options);
-        register_active_ws_session(&device_id, &session_id, command_outbound_tx, association);
+        if let Some(outbound) = command_outbound_tx.take() {
+            register_active_ws_session(&device_id, &session_id, outbound, association);
+        }
+        crate::set_active_ws_protocol_version(
+            &device_id,
+            request.header(PROTOCOL_VERSION_HEADER).unwrap_or("1"),
+        );
     }
+    let _command_outbound_keepalive = command_outbound_tx;
 
     struct ActiveWsSessionGuard {
         device_id: String,
@@ -1332,7 +1452,12 @@ fn flush_ws_command_outbound(
     stream: &mut TcpStream,
     command_outbound_rx: &std::sync::mpsc::Receiver<Vec<WebSocketSessionReply>>,
 ) -> bool {
-    while let Ok(replies) = command_outbound_rx.try_recv() {
+    loop {
+        let replies = match command_outbound_rx.try_recv() {
+            Ok(replies) => replies,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return true,
+        };
         for reply in replies {
             let should_close = matches!(reply, WebSocketSessionReply::Close);
             let frame = websocket_reply_frame(reply);
@@ -1345,7 +1470,6 @@ fn flush_ws_command_outbound(
             }
         }
     }
-    false
 }
 
 fn process_xiaozhi_frame_buffer(
@@ -1995,6 +2119,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tcp_connection_slots_enforce_limit_and_release_on_drop() {
+        let slots = Arc::new(TcpConnectionSlots::new(2));
+        let first = TcpConnectionSlots::try_acquire(&slots);
+        let second = TcpConnectionSlots::try_acquire(&slots);
+
+        assert!(first.is_some());
+        assert!(second.is_some());
+        assert!(TcpConnectionSlots::try_acquire(&slots).is_none());
+        assert_eq!(slots.active.load(Ordering::Relaxed), 2);
+
+        drop(first);
+        assert_eq!(slots.active.load(Ordering::Relaxed), 1);
+        let replacement = TcpConnectionSlots::try_acquire(&slots);
+        assert!(replacement.is_some());
+        assert!(TcpConnectionSlots::try_acquire(&slots).is_none());
+
+        drop(second);
+        drop(replacement);
+        assert_eq!(slots.active.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn tcp_connection_slot_releases_during_unwind() {
+        let slots = Arc::new(TcpConnectionSlots::new(1));
+        let panic_slots = Arc::clone(&slots);
+
+        let result = std::panic::catch_unwind(move || {
+            let _slot = TcpConnectionSlots::try_acquire(&panic_slots);
+            panic!("simulate client thread panic");
+        });
+
+        assert!(result.is_err());
+        assert_eq!(slots.active.load(Ordering::Relaxed), 0);
+        assert!(TcpConnectionSlots::try_acquire(&slots).is_some());
+    }
+
+    #[test]
+    fn tcp_connection_slots_never_exceed_limit_under_contention() {
+        const WORKERS: usize = 12;
+        const LIMIT: usize = 3;
+        let slots = Arc::new(TcpConnectionSlots::new(LIMIT));
+        let barrier = Arc::new(std::sync::Barrier::new(WORKERS));
+        let handles = (0..WORKERS)
+            .map(|_| {
+                let slots = Arc::clone(&slots);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    TcpConnectionSlots::try_acquire(&slots)
+                })
+            })
+            .collect::<Vec<_>>();
+
+        let guards = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("slot worker joins"))
+            .collect::<Vec<_>>();
+
+        assert_eq!(guards.iter().filter(|guard| guard.is_some()).count(), LIMIT);
+        assert_eq!(slots.active.load(Ordering::Relaxed), LIMIT);
+        drop(guards);
+        assert_eq!(slots.active.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
     fn reconnect_delay_uses_exponential_backoff_and_cap() {
         let base = Duration::from_millis(500);
         let max = Duration::from_millis(10_000);
@@ -2012,6 +2201,38 @@ mod tests {
     fn reconnect_delay_never_returns_zero() {
         let delay = reconnect_delay(0, Duration::from_millis(0), Duration::from_millis(0));
         assert_eq!(delay, Duration::from_millis(1));
+    }
+
+    #[test]
+    fn mqtt_session_capacity_evicts_oldest_session() {
+        let mut state = SessionState {
+            sessions: HashMap::new(),
+            max_sessions: 2,
+        };
+        for index in 0..3 {
+            let session_id = format!("session-{index}");
+            state.upsert_session(
+                session_id.clone(),
+                XiaozhiMqttUdpSession {
+                    device_id: format!("device-{index}"),
+                    client_id: format!("client-{index}"),
+                    session_id,
+                    udp_server: "127.0.0.1".to_string(),
+                    udp_port: 8888,
+                    udp_key_hex: "00112233445566778899AABBCCDDEEFF".to_string(),
+                    udp_nonce_hex: "01000000A1A2A3A40000000000000000".to_string(),
+                    remote_sequence: 0,
+                    local_sequence: 0,
+                },
+            );
+            if let Some(managed) = state.sessions.get_mut(&format!("session-{index}")) {
+                managed.last_activity_millis = index;
+            }
+        }
+        assert_eq!(state.sessions.len(), 2);
+        assert!(!state.sessions.contains_key("session-0"));
+        assert!(state.sessions.contains_key("session-1"));
+        assert!(state.sessions.contains_key("session-2"));
     }
 
     #[test]
@@ -2043,6 +2264,7 @@ mod tests {
                     udp_peer: None,
                 },
             )]),
+            max_sessions: 10,
         }));
 
         let purged = purge_idle_sessions(&state, Duration::from_millis(1));
@@ -2280,6 +2502,7 @@ mod tests {
                     udp_peer: None,
                 },
             )]),
+            max_sessions: 10,
         });
         let reply = crate::xiaozhi_mqtt_server_teardown_reply(&session_key);
 

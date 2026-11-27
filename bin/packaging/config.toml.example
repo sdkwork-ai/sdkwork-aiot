@@ -1,0 +1,18 @@
+# SDKWork AIoT runtime configuration template.
+# Copy to /etc/sdkwork/aiot/config.toml (Linux) or
+# %ProgramData%\sdkwork\aiot\config.toml (Windows), replace every CHANGE_ME,
+# and keep credentials in secrets/database.secret (mode 0600).
+[profile]
+deployment_profile = "CHANGE_ME"
+environment = "CHANGE_ME"
+profile_id = "CHANGE_ME"
+
+[database]
+engine = "postgresql"
+host = "CHANGE_ME"
+port = 5432
+username = "CHANGE_ME"
+database = "CHANGE_ME"
+password_file = "/etc/sdkwork/aiot/secrets/database.secret"
+ssl_mode = "require"
+auto_migrate = true

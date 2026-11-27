@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createAiotH5VoiceDialogueService } from '@sdkwork/aiot-h5-core';
 import type { AiotVoiceDialogueCatalog } from '@sdkwork/aiot-app-core';
 
@@ -9,13 +9,36 @@ export function MobileVoicePage() {
   const [isListening, setIsListening] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
+  const mounted = useRef(false);
+  const catalogGeneration = useRef(0);
 
   const refresh = useCallback(async () => {
-    try {
-      setCatalog(await service.getCatalog());
-    } catch (error) {
-      setLastError(error instanceof Error ? error.message : '语音设备加载失败');
+    if (!mounted.current) {
+      return;
     }
+    const generation = ++catalogGeneration.current;
+    try {
+      const nextCatalog = await service.getCatalog();
+      if (mounted.current && generation === catalogGeneration.current) {
+        setCatalog(nextCatalog);
+      }
+    } catch (error) {
+      if (mounted.current && generation === catalogGeneration.current) {
+        setLastError(error instanceof Error ? error.message : '语音设备加载失败');
+      }
+    }
+  }, [service]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      catalogGeneration.current += 1;
+      service.stopListening();
+      if (typeof window !== 'undefined') {
+        window.speechSynthesis?.cancel();
+      }
+    };
   }, [service]);
 
   useEffect(() => {
@@ -31,12 +54,19 @@ export function MobileVoicePage() {
     setLastError(null);
     try {
       await service.runDialogueTurn(draft.trim());
+      if (!mounted.current) {
+        return;
+      }
       setDraft('');
       await refresh();
     } catch (error) {
-      setLastError(error instanceof Error ? error.message : '语音对话失败');
+      if (mounted.current && !(error instanceof Error && error.name === 'AbortError')) {
+        setLastError(error instanceof Error ? error.message : '语音对话失败');
+      }
     } finally {
-      setIsSending(false);
+      if (mounted.current) {
+        setIsSending(false);
+      }
     }
   };
 
@@ -51,6 +81,9 @@ export function MobileVoicePage() {
     setLastError(null);
     try {
       await service.startListening((text, isFinal) => {
+        if (!mounted.current) {
+          return;
+        }
         setDraft(text);
         if (isFinal) {
           setIsListening(false);
@@ -58,17 +91,26 @@ export function MobileVoicePage() {
       }, {
         autoRunDialogue: true,
         onDialogueComplete: () => {
-          setIsListening(false);
-          void refresh();
+          if (mounted.current) {
+            setIsListening(false);
+            void refresh();
+          }
         },
         onDialogueError: (error) => {
-          setIsListening(false);
-          setLastError(error.message);
+          if (mounted.current) {
+            setIsListening(false);
+            setLastError(error.message);
+          }
         },
       });
+      if (!mounted.current) {
+        service.stopListening();
+      }
     } catch (error) {
-      setIsListening(false);
-      setLastError(error instanceof Error ? error.message : '语音识别启动失败');
+      if (mounted.current) {
+        setIsListening(false);
+        setLastError(error instanceof Error ? error.message : '语音识别启动失败');
+      }
     }
   };
 

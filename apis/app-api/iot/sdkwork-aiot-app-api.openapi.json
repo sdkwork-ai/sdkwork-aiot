@@ -885,18 +885,6 @@
           "uri": {
             "type": "string"
           },
-          "objectBlobId": {
-            "type": "string"
-          },
-          "bucketId": {
-            "type": "string"
-          },
-          "objectKey": {
-            "type": "string"
-          },
-          "objectVersion": {
-            "type": "string"
-          },
           "fileName": {
             "type": "string",
             "maxLength": 512
@@ -941,51 +929,6 @@
           "metadata": {
             "type": "object",
             "additionalProperties": true
-          }
-        }
-      },
-      "AiotDeviceListResponse": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "code",
-          "data",
-          "pageInfo"
-        ],
-        "properties": {
-          "code": {
-            "type": "string"
-          },
-          "msg": {
-            "type": "string"
-          },
-          "data": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/AiotDevice"
-            }
-          },
-          "pageInfo": {
-            "$ref": "#/components/schemas/PageInfo"
-          }
-        }
-      },
-      "AiotDeviceResponse": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "code",
-          "data"
-        ],
-        "properties": {
-          "code": {
-            "type": "string"
-          },
-          "msg": {
-            "type": "string"
-          },
-          "data": {
-            "$ref": "#/components/schemas/AiotDevice"
           }
         }
       },
@@ -1249,32 +1192,6 @@
           "occurredAt": {
             "type": "string",
             "format": "date-time"
-          }
-        }
-      },
-      "AiotEventListResponse": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "code",
-          "data",
-          "pageInfo"
-        ],
-        "properties": {
-          "code": {
-            "type": "string"
-          },
-          "msg": {
-            "type": "string"
-          },
-          "data": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/AiotEvent"
-            }
-          },
-          "pageInfo": {
-            "$ref": "#/components/schemas/PageInfo"
           }
         }
       },

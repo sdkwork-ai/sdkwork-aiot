@@ -12,5 +12,7 @@ workspace = true
 sdkwork-api-aiot-assembly.workspace = true
 sdkwork-database-sqlx.workspace = true
 sdkwork-iam-web-adapter.workspace = true
-sdkwork-web-bootstrap.workspace = true
+sdkwork-web-bootstrap = { workspace = true, features = ["redis"] }
+rustls.workspace = true
 tokio.workspace = true
+url.workspace = true

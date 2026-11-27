@@ -1,16 +1,18 @@
 use sdkwork_aiot_adapter_xiaozhi::XiaozhiOtaMetadata;
 use sdkwork_aiot_device_edge_runtime::{
-    standard_device_edge_server,
+    standard_device_edge_server, standard_device_edge_server_and_session_options,
     standard_device_edge_server_and_session_options_with_plugins_activation_registry_and_mcp_tools,
     standard_device_edge_server_with_plugins,
     standard_device_edge_server_with_plugins_activation_registry_and_mcp_tools,
     xiaozhi_device_token_valid, xiaozhi_mqtt_goodbye_message, xiaozhi_mqtt_server_teardown_reply,
     xiaozhi_mqtt_session_reply, xiaozhi_mqtt_udp_decode_audio,
-    xiaozhi_mqtt_udp_uplink_speech_reply, xiaozhi_websocket_session_reply,
-    xiaozhi_websocket_session_reply_with_mcp_tool_provider, DefaultXiaozhiActivationVerifier,
-    DefaultXiaozhiSimulatorMcpToolProvider, InMemoryXiaozhiActivationChallengeRegistry,
-    RolloutAwareXiaozhiOtaProfileProvider, WebSocketSessionReply, XiaozhiActivationVerifier,
-    XiaozhiMqttUdpSession, XiaozhiOtaProfileProvider, XiaozhiSessionOptions,
+    xiaozhi_mqtt_udp_uplink_speech_reply, xiaozhi_ota_http_handler_full,
+    xiaozhi_speak_websocket_replies, xiaozhi_websocket_session_reply,
+    xiaozhi_websocket_session_reply_with_mcp_tool_provider, DefaultXiaozhiSimulatorMcpToolProvider,
+    InMemoryXiaozhiActivationChallengeRegistry, RolloutAwareXiaozhiOtaProfileProvider,
+    WebSocketSessionReply, XiaozhiActivationChallengeRegistry,
+    XiaozhiActivationChallengeRegistryError, XiaozhiActivationVerifier, XiaozhiMqttUdpSession,
+    XiaozhiOtaProfileProvider, XiaozhiSessionOptions,
 };
 use sdkwork_aiot_storage::AiotStorageAssociation;
 use sdkwork_aiot_storage_sqlx::{
@@ -36,8 +38,26 @@ mod test_env {
     pub fn setup() {
         INIT.call_once(|| {
             std::env::set_var("SDKWORK_AIOT_DEV_MODE", "1");
+            if std::env::var_os("SDKWORK_DATABASE_ENGINE").is_none() {
+                std::env::set_var("SDKWORK_DATABASE_ENGINE", "sqlite");
+            }
+            if std::env::var_os("SDKWORK_DATABASE_URL").is_none() {
+                std::env::set_var("SDKWORK_DATABASE_URL", "sqlite::memory:");
+            }
+            if std::env::var_os("SDKWORK_DATABASE_MIN_CONNECTIONS").is_none() {
+                std::env::set_var("SDKWORK_DATABASE_MIN_CONNECTIONS", "1");
+            }
+            if std::env::var_os("SDKWORK_DATABASE_MAX_CONNECTIONS").is_none() {
+                std::env::set_var("SDKWORK_DATABASE_MAX_CONNECTIONS", "1");
+            }
         });
     }
+}
+
+fn standard_device_edge_server_for_test(
+) -> Result<sdkwork_aiot_transport::TransportServer, sdkwork_aiot_transport::TransportError> {
+    test_env::setup();
+    standard_device_edge_server()
 }
 
 fn handle_http_request_bytes(
@@ -98,7 +118,7 @@ impl sdkwork_aiot_device_edge_runtime::XiaozhiSimulatorMcpToolPolicy for DenyAll
 
 #[test]
 fn standard_device_edge_server_mounts_xiaozhi_ota_compatibility_route() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
 
     let response = handle_http_request_bytes(
         &server,
@@ -114,7 +134,7 @@ fn standard_device_edge_server_mounts_xiaozhi_ota_compatibility_route() {
 
 #[test]
 fn standard_device_edge_server_uses_plain_ws_for_local_xiaozhi_ota_debugging() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
 
     let response = handle_http_request_bytes(
         &server,
@@ -140,7 +160,7 @@ fn standard_device_edge_server_can_publish_udp_crypto_profile_in_ota_response() 
             Some("01000000A1A2A3A40000000000000000"),
         ),
     ]);
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
 
     let response = handle_http_request_bytes(
         &server,
@@ -156,6 +176,7 @@ fn standard_device_edge_server_can_publish_udp_crypto_profile_in_ota_response() 
 
 #[test]
 fn standard_device_edge_server_supports_pluggable_activation_verifier_and_ota_provider() {
+    test_env::setup();
     #[derive(Debug)]
     struct TestVerifier;
     impl XiaozhiActivationVerifier for TestVerifier {
@@ -218,7 +239,7 @@ fn xiaozhi_mqtt_session_hello_reply_contains_udp_profile_and_session_coordinates
             Some("01000000A1A2A3A40000000000000000"),
         ),
     ]);
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
 
     let (reply, session) = xiaozhi_mqtt_session_reply(
         &server,
@@ -241,7 +262,7 @@ fn xiaozhi_mqtt_session_hello_reply_contains_udp_profile_and_session_coordinates
 
 #[test]
 fn standard_device_edge_server_mounts_xiaozhi_activation_pending_route() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
 
     let response = handle_http_request_bytes(
         &server,
@@ -255,7 +276,7 @@ fn standard_device_edge_server_mounts_xiaozhi_activation_pending_route() {
 
 #[test]
 fn standard_device_edge_server_mounts_xiaozhi_ota_activate_alias_route() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
 
     let response = handle_http_request_bytes(
         &server,
@@ -283,7 +304,7 @@ fn standard_device_edge_server_accepts_activation_with_issued_challenge_and_reje
             Some("hmac-001"),
         ),
     ]);
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
 
     let before_issue = handle_http_request_bytes(
         &server,
@@ -317,6 +338,69 @@ fn standard_device_edge_server_accepts_activation_with_issued_challenge_and_reje
 }
 
 #[test]
+fn xiaozhi_ota_fails_closed_when_activation_challenge_registration_fails() {
+    test_env::setup();
+    let _guard = EnvGuard::set_all_locked(&[
+        ("SDKWORK_AIOT_DEV_MODE", Some("1")),
+        (
+            "SDKWORK_AIOT_XIAOZHI_DEVICE_TOKEN",
+            Some("ota-fail-closed-token"),
+        ),
+    ]);
+
+    struct ActivationProvider;
+    impl XiaozhiOtaProfileProvider for ActivationProvider {
+        fn enrich(
+            &self,
+            _request: &sdkwork_aiot_transport::HttpRequest,
+            metadata: XiaozhiOtaMetadata,
+        ) -> XiaozhiOtaMetadata {
+            metadata.with_activation_challenge(
+                "activation pending".to_string(),
+                "challenge-must-not-be-issued".to_string(),
+                30_000,
+            )
+        }
+    }
+
+    struct FailingRegistry;
+    impl XiaozhiActivationChallengeRegistry for FailingRegistry {
+        fn register_challenge(
+            &self,
+            _request: &sdkwork_aiot_transport::HttpRequest,
+            _challenge: &str,
+            _timeout_ms: u32,
+        ) -> Result<(), XiaozhiActivationChallengeRegistryError> {
+            Err(XiaozhiActivationChallengeRegistryError::CapacityExceeded { capacity: 1 })
+        }
+
+        fn consume_challenge(
+            &self,
+            _request: &sdkwork_aiot_transport::HttpRequest,
+            _challenge: &str,
+        ) -> bool {
+            false
+        }
+    }
+
+    let request = parse_http_request_bytes(
+        b"POST /iot/xiaozhi/ota HTTP/1.1\r\nHost: domain\r\nDevice-Id: dev-fail-closed\r\nClient-Id: client-fail-closed\r\nContent-Type: application/json\r\n\r\n{}",
+    )
+    .expect("ota request");
+    let response =
+        xiaozhi_ota_http_handler_full(&request, &ActivationProvider, &FailingRegistry, None);
+
+    assert_eq!(
+        response.status,
+        sdkwork_aiot_transport::HttpStatus::ServiceUnavailable
+    );
+    assert!(response
+        .body
+        .contains("iot.xiaozhi.ota.activation_registry_unavailable"));
+    assert!(!response.body.contains("challenge-must-not-be-issued"));
+}
+
+#[test]
 fn standard_device_edge_server_strict_v2_activation_requires_algorithm_and_serial_alignment() {
     let _guard = EnvGuard::set_all_locked(&[
         (
@@ -333,7 +417,7 @@ fn standard_device_edge_server_strict_v2_activation_requires_algorithm_and_seria
         ),
         ("SDKWORK_AIOT_XIAOZHI_ACTIVATE_STRICT_V2", Some("1")),
     ]);
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
 
     let ota = handle_http_request_bytes(
         &server,
@@ -389,7 +473,7 @@ fn standard_device_edge_server_strict_v2_activation_keeps_legacy_non_v2_path() {
         ),
         ("SDKWORK_AIOT_XIAOZHI_ACTIVATE_STRICT_V2", Some("1")),
     ]);
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
 
     let ota = handle_http_request_bytes(
         &server,
@@ -424,7 +508,7 @@ fn standard_device_edge_server_rejects_expired_activation_challenge() {
             Some("hmac-expired"),
         ),
     ]);
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
 
     let ota = handle_http_request_bytes(
         &server,
@@ -466,7 +550,7 @@ fn standard_device_edge_server_persists_activation_challenge_when_registry_path_
     ]);
 
     let server_before_restart =
-        standard_device_edge_server().expect("device edge server before restart");
+        standard_device_edge_server_for_test().expect("device edge server before restart");
     let ota = handle_http_request_bytes(
         &server_before_restart,
         b"POST /iot/xiaozhi/ota HTTP/1.1\r\nHost: domain\r\nDevice-Id: dev-persist\r\nClient-Id: client-persist\r\nContent-Type: application/json\r\n\r\n{}",
@@ -476,7 +560,7 @@ fn standard_device_edge_server_persists_activation_challenge_when_registry_path_
     drop(server_before_restart);
 
     let server_after_restart =
-        standard_device_edge_server().expect("device edge server after restart");
+        standard_device_edge_server_for_test().expect("device edge server after restart");
     let activation = handle_http_request_bytes(
         &server_after_restart,
         b"POST /iot/xiaozhi/activate HTTP/1.1\r\nHost: domain\r\nDevice-Id: dev-persist\r\nClient-Id: client-persist\r\nContent-Type: application/json\r\n\r\n{\"challenge\":\"challenge-persist\",\"hmac\":\"hmac-persist\"}",
@@ -511,8 +595,8 @@ fn file_backed_activation_registry_keeps_state_across_two_concurrent_servers() {
         ),
     ]);
 
-    let server_a = standard_device_edge_server().expect("device edge server a");
-    let server_b = standard_device_edge_server().expect("device edge server b");
+    let server_a = standard_device_edge_server_for_test().expect("device edge server a");
+    let server_b = standard_device_edge_server_for_test().expect("device edge server b");
 
     let ota_a = handle_http_request_bytes(
         &server_a,
@@ -575,8 +659,8 @@ fn sqlite_activation_registry_keeps_state_across_two_concurrent_servers() {
         ),
     ]);
 
-    let server_a = standard_device_edge_server().expect("device edge server a");
-    let server_b = standard_device_edge_server().expect("device edge server b");
+    let server_a = standard_device_edge_server_for_test().expect("device edge server a");
+    let server_b = standard_device_edge_server_for_test().expect("device edge server b");
 
     let ota_a = handle_http_request_bytes(
         &server_a,
@@ -611,6 +695,7 @@ fn sqlite_activation_registry_keeps_state_across_two_concurrent_servers() {
 
 #[test]
 fn standard_device_edge_server_builder_accepts_injected_mcp_tool_provider() {
+    test_env::setup();
     #[derive(Debug)]
     struct TestOtaProvider;
     impl XiaozhiOtaProfileProvider for TestOtaProvider {
@@ -673,7 +758,7 @@ fn standard_device_edge_server_builder_accepts_injected_mcp_tool_provider() {
 
 #[test]
 fn xiaozhi_websocket_session_reply_with_options_uses_injected_provider() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -705,7 +790,7 @@ fn xiaozhi_websocket_session_reply_with_options_uses_injected_provider() {
 
 #[test]
 fn xiaozhi_websocket_session_reply_with_options_surfaces_invoker_error() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -739,7 +824,7 @@ fn xiaozhi_websocket_session_reply_with_options_surfaces_invoker_error() {
 
 #[test]
 fn xiaozhi_websocket_session_reply_with_options_passes_invocation_context() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=ctx-device&client_id=ctx-client HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -772,7 +857,7 @@ fn xiaozhi_websocket_session_reply_with_options_passes_invocation_context() {
 
 #[test]
 fn xiaozhi_websocket_session_reply_with_options_surfaces_policy_rejection() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=deny-device&client_id=deny-client HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -806,7 +891,72 @@ fn xiaozhi_websocket_session_reply_with_options_surfaces_policy_rejection() {
 }
 
 #[test]
+fn proactive_speak_uses_the_negotiated_binary_protocol_version() {
+    let request = parse_http_request_bytes(
+        b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\nProtocol-Version: 3\r\n\r\n",
+    )
+    .expect("request");
+
+    let replies = xiaozhi_speak_websocket_replies(&request, "dev-001-browser-001", "hello", None)
+        .expect("speak replies");
+    let binary = replies
+        .iter()
+        .find_map(|reply| match reply {
+            WebSocketSessionReply::Binary(payload) => Some(payload),
+            _ => None,
+        })
+        .expect("binary opus reply");
+    assert_eq!(binary.len(), 7);
+    assert_eq!(binary[0], 0);
+    assert_eq!(binary[1], 0);
+    assert_eq!(u16::from_be_bytes([binary[2], binary[3]]), 3);
+    assert_eq!(&binary[4..], &[0xf8, 0xff, 0xfe]);
+}
+
+#[test]
+fn standard_options_include_kernel_speech_pipeline_when_configured() {
+    if std::env::var("SDKWORK_AIOT_KERNEL_OPTIONS_TEST_CHILD").as_deref() != Ok("1") {
+        let output = Command::new(std::env::current_exe().expect("test executable"))
+            .env("SDKWORK_AIOT_KERNEL_OPTIONS_TEST_CHILD", "1")
+            .env("SDKWORK_AIOT_DEV_MODE", "1")
+            .env("SDKWORK_AIOT_INTELLIGENCE_MODE", "kernel")
+            .env(
+                "SDKWORK_AIOT_INTELLIGENCE_KERNEL_HTTP_URL",
+                "http://127.0.0.1:9",
+            )
+            .env(
+                "SDKWORK_CLOUDROUTER_APPLICATION_OPEN_HTTP_URL",
+                "http://127.0.0.1:9",
+            )
+            .env("SDKWORK_DATABASE_ENGINE", "sqlite")
+            .env("SDKWORK_DATABASE_URL", "sqlite::memory:")
+            .env("SDKWORK_DATABASE_MIN_CONNECTIONS", "1")
+            .env("SDKWORK_DATABASE_MAX_CONNECTIONS", "1")
+            .arg("--exact")
+            .arg("standard_options_include_kernel_speech_pipeline_when_configured")
+            .arg("--nocapture")
+            .output()
+            .expect("run kernel options test");
+        assert!(
+            output.status.success(),
+            "kernel options test failed: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let (_server, options) = standard_device_edge_server_and_session_options()
+        .expect("device edge server with kernel options");
+    assert!(
+        options.speech_pipeline().is_some(),
+        "standard production options must include the kernel speech pipeline"
+    );
+}
+
+#[test]
 fn standard_device_edge_server_and_session_options_builder_propagates_mcp_provider() {
+    test_env::setup();
     #[derive(Debug)]
     struct TestOtaProvider;
     impl XiaozhiOtaProfileProvider for TestOtaProvider {
@@ -864,7 +1014,7 @@ fn standard_device_edge_server_and_session_options_builder_propagates_mcp_provid
 
 #[test]
 fn standard_device_edge_server_enforces_xiaozhi_activation_post_method() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
 
     let response = handle_http_request_bytes(
         &server,
@@ -878,7 +1028,7 @@ fn standard_device_edge_server_enforces_xiaozhi_activation_post_method() {
 
 #[test]
 fn xiaozhi_websocket_session_replies_to_browser_simulator_hello_with_server_hello() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
     )
@@ -911,7 +1061,7 @@ fn xiaozhi_websocket_session_replies_to_browser_simulator_hello_with_server_hell
 fn xiaozhi_websocket_session_reply_with_options_persists_protocol_storage_command() {
     use sdkwork_aiot_storage::{AiotStorageWriteKind, InMemoryProtocolIngestUnitOfWork};
 
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
     )
@@ -950,7 +1100,7 @@ fn xiaozhi_websocket_session_reply_with_options_persists_protocol_storage_comman
 fn xiaozhi_mqtt_session_reply_with_options_persists_protocol_storage_command() {
     use sdkwork_aiot_storage::{AiotStorageWriteKind, InMemoryProtocolIngestUnitOfWork};
 
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let protocol_ingest = Arc::new(InMemoryProtocolIngestUnitOfWork::new());
     let options = XiaozhiSessionOptions::from_mcp_tool_provider(Arc::new(
         DefaultXiaozhiSimulatorMcpToolProvider::from_env(),
@@ -981,7 +1131,7 @@ fn xiaozhi_mqtt_session_reply_with_options_persists_protocol_storage_command() {
 
 #[test]
 fn xiaozhi_websocket_session_acknowledges_listen_mcp_and_audio_frames() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -1085,7 +1235,7 @@ fn xiaozhi_websocket_session_acknowledges_listen_mcp_and_audio_frames() {
 
 #[test]
 fn xiaozhi_websocket_session_handles_control_frames_and_jsonrpc_string_ids() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -1121,7 +1271,7 @@ fn xiaozhi_websocket_session_handles_control_frames_and_jsonrpc_string_ids() {
 
 #[test]
 fn xiaozhi_websocket_session_mcp_initialize_returns_protocol_metadata() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -1147,7 +1297,7 @@ fn xiaozhi_websocket_session_mcp_initialize_returns_protocol_metadata() {
 
 #[test]
 fn xiaozhi_websocket_session_mcp_tools_list_honors_cursor_and_with_user_tools() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -1197,7 +1347,7 @@ fn xiaozhi_websocket_session_mcp_tools_list_honors_cursor_and_with_user_tools() 
 
 #[test]
 fn xiaozhi_websocket_session_mcp_tools_list_returns_error_for_unknown_cursor() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -1218,7 +1368,7 @@ fn xiaozhi_websocket_session_mcp_tools_list_returns_error_for_unknown_cursor() {
 
 #[test]
 fn xiaozhi_websocket_session_mcp_tools_call_returns_missing_valid_argument_error() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -1239,7 +1389,7 @@ fn xiaozhi_websocket_session_mcp_tools_call_returns_missing_valid_argument_error
 
 #[test]
 fn xiaozhi_websocket_session_mcp_tools_call_returns_external_style_range_errors() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -1272,7 +1422,7 @@ fn xiaozhi_websocket_session_mcp_tools_call_returns_external_style_range_errors(
 
 #[test]
 fn xiaozhi_websocket_session_mcp_tools_call_accepts_decimal_for_integer_argument() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -1311,7 +1461,7 @@ fn xiaozhi_websocket_session_mcp_tools_call_honors_env_policy_rules() {
         "SDKWORK_AIOT_XIAOZHI_MCP_POLICY_RULES",
         Some("deny|tool=self.audio_speaker.set_volume|transport=websocket|device_prefix=dev-001"),
     )]);
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -1337,7 +1487,7 @@ fn xiaozhi_websocket_session_mcp_tools_call_honors_numeric_argument_policy_rules
         "SDKWORK_AIOT_XIAOZHI_MCP_POLICY_RULES",
         Some("deny|tool=self.audio_speaker.set_volume|transport=websocket|arg_volume_gt=80"),
     )]);
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -1376,7 +1526,7 @@ fn xiaozhi_websocket_session_mcp_tools_call_honors_string_argument_policy_rules(
         "SDKWORK_AIOT_XIAOZHI_MCP_POLICY_RULES",
         Some("deny|tool=self.reboot|transport=websocket|arg_mode_str_eq=night"),
     )]);
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -1398,7 +1548,7 @@ fn xiaozhi_websocket_session_mcp_tools_call_honors_string_argument_policy_rules(
 
 #[test]
 fn xiaozhi_websocket_session_mcp_tools_call_returns_external_style_precondition_errors() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -1481,7 +1631,7 @@ fn xiaozhi_websocket_session_loads_mcp_tools_from_config_file() {
     let mcp_tool_provider =
         DefaultXiaozhiSimulatorMcpToolProvider::from_path(&tools_path).expect("mcp tools provider");
 
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -1555,7 +1705,7 @@ fn xiaozhi_mqtt_session_reply_generates_udp_hello_and_mcp_init() {
             Some("01000000A1A2A3A40000000000000000"),
         ),
     ]);
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
 
     let (reply, session) = xiaozhi_mqtt_session_reply(
         &server,
@@ -1579,7 +1729,7 @@ fn xiaozhi_mqtt_session_reply_generates_udp_hello_and_mcp_init() {
 
 #[test]
 fn xiaozhi_mqtt_session_reply_ignores_goodbye_for_mismatched_session_id() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let session = XiaozhiMqttUdpSession {
         device_id: "dev-001".to_string(),
         client_id: "client-001".to_string(),
@@ -1606,7 +1756,7 @@ fn xiaozhi_mqtt_session_reply_ignores_goodbye_for_mismatched_session_id() {
 
 #[test]
 fn xiaozhi_mqtt_session_reply_listen_includes_udp_audio_downlink() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let session = XiaozhiMqttUdpSession {
         device_id: "dev-001".to_string(),
         client_id: "client-001".to_string(),
@@ -1633,7 +1783,7 @@ fn xiaozhi_mqtt_session_reply_listen_includes_udp_audio_downlink() {
 
 #[test]
 fn xiaozhi_mqtt_session_reply_marks_goodbye_as_channel_close() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let session = XiaozhiMqttUdpSession {
         device_id: "dev-001".to_string(),
         client_id: "client-001".to_string(),
@@ -1663,7 +1813,7 @@ fn xiaozhi_mqtt_session_reply_marks_goodbye_as_channel_close() {
 
 #[test]
 fn xiaozhi_mqtt_session_reply_with_options_uses_injected_provider() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let options = XiaozhiSessionOptions::from_mcp_tool_provider(Arc::new(
         DefaultXiaozhiSimulatorMcpToolProvider::from_tools(vec![
             sdkwork_aiot_device_edge_runtime::XiaozhiSimulatorMcpToolSpec::new(
@@ -1703,7 +1853,7 @@ fn xiaozhi_mqtt_session_reply_with_options_uses_injected_provider() {
 
 #[test]
 fn xiaozhi_mqtt_session_reply_with_options_surfaces_invoker_error() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let options = XiaozhiSessionOptions::from_mcp_tool_provider_and_invoker(
         Arc::new(DefaultXiaozhiSimulatorMcpToolProvider::from_tools(vec![
             sdkwork_aiot_device_edge_runtime::XiaozhiSimulatorMcpToolSpec::new(
@@ -1745,7 +1895,7 @@ fn xiaozhi_mqtt_session_reply_with_options_surfaces_invoker_error() {
 
 #[test]
 fn xiaozhi_mqtt_session_reply_with_options_passes_invocation_context() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let options = XiaozhiSessionOptions::from_mcp_tool_provider_and_invoker(
         Arc::new(DefaultXiaozhiSimulatorMcpToolProvider::from_tools(vec![
             sdkwork_aiot_device_edge_runtime::XiaozhiSimulatorMcpToolSpec::new(
@@ -1785,7 +1935,7 @@ fn xiaozhi_mqtt_session_reply_with_options_passes_invocation_context() {
 
 #[test]
 fn xiaozhi_mqtt_session_reply_with_options_surfaces_policy_rejection() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let options = XiaozhiSessionOptions::from_mcp_tool_provider_invoker_and_policy(
         Arc::new(DefaultXiaozhiSimulatorMcpToolProvider::from_tools(vec![
             sdkwork_aiot_device_edge_runtime::XiaozhiSimulatorMcpToolSpec::new(
@@ -1832,7 +1982,7 @@ fn xiaozhi_mqtt_session_reply_honors_boolean_argument_policy_rules() {
         "SDKWORK_AIOT_XIAOZHI_MCP_POLICY_RULES",
         Some("deny|tool=self.reboot|transport=mqtt|arg_enabled_bool_eq=true"),
     )]);
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let session = XiaozhiMqttUdpSession {
         device_id: "mqtt-deny-device".to_string(),
         client_id: "mqtt-deny-client".to_string(),
@@ -1861,7 +2011,7 @@ fn xiaozhi_mqtt_session_reply_honors_boolean_argument_policy_rules() {
 
 #[test]
 fn xiaozhi_mqtt_session_reply_ignores_mcp_notifications() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let session = XiaozhiMqttUdpSession {
         device_id: "dev-001".to_string(),
         client_id: "client-001".to_string(),
@@ -1886,7 +2036,7 @@ fn xiaozhi_mqtt_session_reply_ignores_mcp_notifications() {
 
 #[test]
 fn xiaozhi_mqtt_session_reply_ignores_invalid_jsonrpc_mcp_payload() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let session = XiaozhiMqttUdpSession {
         device_id: "dev-001".to_string(),
         client_id: "client-001".to_string(),
@@ -1911,7 +2061,7 @@ fn xiaozhi_mqtt_session_reply_ignores_invalid_jsonrpc_mcp_payload() {
 
 #[test]
 fn xiaozhi_mqtt_session_reply_ignores_invalid_params_shape_for_mcp_payload() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let session = XiaozhiMqttUdpSession {
         device_id: "dev-001".to_string(),
         client_id: "client-001".to_string(),
@@ -1936,7 +2086,7 @@ fn xiaozhi_mqtt_session_reply_ignores_invalid_params_shape_for_mcp_payload() {
 
 #[test]
 fn xiaozhi_mqtt_session_reply_ignores_mcp_payload_without_method_result_or_error() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let session = XiaozhiMqttUdpSession {
         device_id: "dev-001".to_string(),
         client_id: "client-001".to_string(),
@@ -2034,7 +2184,7 @@ fn xiaozhi_mqtt_udp_uplink_speech_reply_generates_full_speech_cycle() {
 
 #[test]
 fn xiaozhi_mqtt_session_reply_listen_detect_uses_wake_word_text() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let session = XiaozhiMqttUdpSession {
         device_id: "dev-001".to_string(),
         client_id: "client-001".to_string(),
@@ -2062,7 +2212,7 @@ fn xiaozhi_mqtt_session_reply_listen_detect_uses_wake_word_text() {
 
 #[test]
 fn xiaozhi_websocket_session_listen_detect_uses_wake_word_text() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -2969,53 +3119,129 @@ fn xiaozhi_device_token_valid_accepts_sqlite_stored_credentials_in_production_mo
 }
 
 #[test]
-fn rollout_aware_ota_provider_delivers_firmware_once_per_pending_deployment() {
+fn rollout_aware_ota_provider_delivers_only_the_credential_scoped_firmware() {
+    let _env = EnvGuard::set_all_locked(&[("SDKWORK_AIOT_DEV_MODE", None)]);
+    let store = PersistedEntityRepository::new_in_memory().expect("repo");
+    let credentials = SqlxCredentialRepository::new_in_memory().expect("credential repository");
+    let challenge_registry = InMemoryXiaozhiActivationChallengeRegistry::new();
+    let scopes = [
+        AiotStorageAssociation::tenant_org(100001, 10),
+        AiotStorageAssociation::tenant_org(100002, 20),
+    ];
+
+    for (index, association) in scopes.iter().enumerate() {
+        let version = format!("2.{}.0", index + 1);
+        store
+            .upsert_entity(
+                association,
+                sdkwork_aiot_storage_sqlx::ENTITY_FIRMWARE_ARTIFACT,
+                "firmware-artifact-0001",
+                &format!(r#"{{"artifactId":"firmware-artifact-0001","version":"{version}","resourceJson":"{{\"downloadUrl\":\"https://cdn.example.com/fw-{version}.bin\",\"force\":1}}"}}"#),
+            )
+            .expect("artifact");
+        store
+            .upsert_entity(
+                association,
+                sdkwork_aiot_storage_sqlx::ENTITY_FIRMWARE_DEPLOYMENT,
+                "firmware-deployment-0001",
+                &format!(r#"{{"deploymentId":"firmware-deployment-0001","tenantId":{},"organizationId":{},"artifactId":"firmware-artifact-0001","deviceId":"rollout-device-001","deploymentState":"pending","force":1}}"#, association.tenant_id, association.organization_id),
+            )
+            .expect("deployment");
+    }
+
+    let catalog = FirmwareOtaCatalog::from_repository(store);
+    let provider = RolloutAwareXiaozhiOtaProfileProvider::with_catalog(catalog);
+    let mut secrets = Vec::new();
+    for association in &scopes {
+        let created = credentials
+            .create_credential(CredentialCreateCommand {
+                association: association.clone(),
+                device_id: "rollout-device-001".to_string(),
+                credential_type: "device-bearer".to_string(),
+                expires_at: None,
+            })
+            .expect("create credential");
+        secrets.push(created.issued_secret.expect("issued secret"));
+    }
+
+    for (index, secret) in secrets.iter().enumerate() {
+        let version = format!("2.{}.0", index + 1);
+        let request = parse_http_request_bytes(
+            format!(
+                "POST /iot/xiaozhi/ota HTTP/1.1\r\nHost: domain\r\nDevice-Id: rollout-device-001\r\nAuthorization: Bearer {secret}\r\nContent-Type: application/json\r\n\r\n{{}}"
+            )
+            .as_bytes(),
+        )
+        .expect("ota request");
+        let response = xiaozhi_ota_http_handler_full(
+            &request,
+            &provider,
+            &challenge_registry,
+            Some(&credentials),
+        );
+        assert_eq!(response.status, sdkwork_aiot_transport::HttpStatus::Ok);
+        assert!(response.body.contains(&format!(
+            r#""firmware":{{"version":"{version}","url":"https://cdn.example.com/fw-{version}.bin","force":1}}"#
+        )));
+    }
+
+    let wrong_token = parse_http_request_bytes(
+        b"POST /iot/xiaozhi/ota HTTP/1.1\r\nHost: domain\r\nDevice-Id: rollout-device-001\r\nAuthorization: Bearer wrong-token\r\n\r\n{}",
+    )
+    .expect("wrong token request");
+    let denied = xiaozhi_ota_http_handler_full(
+        &wrong_token,
+        &provider,
+        &challenge_registry,
+        Some(&credentials),
+    );
+    assert_eq!(
+        denied.status,
+        sdkwork_aiot_transport::HttpStatus::Unauthorized
+    );
+}
+
+#[test]
+fn rollout_aware_ota_provider_requires_authenticated_scope_for_catalog() {
+    let _env = EnvGuard::set_all_locked(&[
+        ("SDKWORK_AIOT_DEV_MODE", Some("1")),
+        (
+            "SDKWORK_AIOT_XIAOZHI_DEVICE_TOKEN",
+            Some("unscoped-device-token"),
+        ),
+    ]);
     let store = PersistedEntityRepository::new_in_memory().expect("repo");
     let association = AiotStorageAssociation::tenant_org(100001, 0);
-
     store
         .upsert_entity(
             &association,
             sdkwork_aiot_storage_sqlx::ENTITY_FIRMWARE_ARTIFACT,
             "firmware-artifact-0001",
-            r#"{"artifactId":"firmware-artifact-0001","version":"2.1.0","resourceJson":"{\"downloadUrl\":\"https://cdn.example.com/fw-2.1.bin\",\"force\":1}"}"#,
+            r#"{"artifactId":"firmware-artifact-0001","version":"2.1.0","resourceJson":"{\"downloadUrl\":\"https://cdn.example.com/fw-2.1.bin\"}}"#,
         )
         .expect("artifact");
-
     store
         .upsert_entity(
             &association,
             sdkwork_aiot_storage_sqlx::ENTITY_FIRMWARE_DEPLOYMENT,
             "firmware-deployment-0001",
-            r#"{"deploymentId":"firmware-deployment-0001","tenantId":100001,"organizationId":0,"rolloutId":"firmware-rollout-0001","artifactId":"firmware-artifact-0001","deviceId":"rollout-device-001","deploymentState":"pending","force":1}"#,
+            r#"{"deploymentId":"firmware-deployment-0001","tenantId":100001,"organizationId":0,"artifactId":"firmware-artifact-0001","deviceId":"rollout-device-001","deploymentState":"pending","force":1}"#,
         )
         .expect("deployment");
-
-    let catalog = FirmwareOtaCatalog::from_repository(store);
-
-    let server = standard_device_edge_server_with_plugins(
-        Arc::new(RolloutAwareXiaozhiOtaProfileProvider::with_catalog(catalog)),
-        Arc::new(DefaultXiaozhiActivationVerifier::stateless()),
+    let provider = RolloutAwareXiaozhiOtaProfileProvider::with_catalog(
+        FirmwareOtaCatalog::from_repository(store),
+    );
+    let request = parse_http_request_bytes(
+        b"POST /iot/xiaozhi/ota HTTP/1.1\r\nHost: domain\r\nDevice-Id: rollout-device-001\r\n\r\n{}",
     )
-    .expect("device edge server");
+    .expect("ota request");
 
-    let first = handle_http_request_bytes(
-        &server,
-        b"POST /iot/xiaozhi/ota HTTP/1.1\r\nHost: domain\r\nDevice-Id: rollout-device-001\r\nContent-Type: application/json\r\n\r\n{}",
-    )
-    .expect("first ota response");
-    assert!(first.contains(
-        r#""firmware":{"version":"2.1.0","url":"https://cdn.example.com/fw-2.1.bin","force":1}"#
-    ));
-
-    let second = handle_http_request_bytes(
-        &server,
-        b"POST /iot/xiaozhi/ota HTTP/1.1\r\nHost: domain\r\nDevice-Id: rollout-device-001\r\nContent-Type: application/json\r\n\r\n{}",
-    )
-    .expect("second ota response");
+    let challenge_registry = InMemoryXiaozhiActivationChallengeRegistry::new();
+    let response = xiaozhi_ota_http_handler_full(&request, &provider, &challenge_registry, None);
+    assert_eq!(response.status, sdkwork_aiot_transport::HttpStatus::Ok);
     assert!(
-        !second.contains(r#""firmware":{"version":"2.1.0""#),
-        "offered deployments must not be re-served on subsequent OTA polls"
+        !response.body.contains(r#""firmware":"#),
+        "catalog firmware must not be resolved without authenticated tenant/org scope"
     );
 }
 
@@ -3082,7 +3308,7 @@ fn xiaozhi_listen_stop_action_decides_between_speech_and_playback_stop() {
 
 #[test]
 fn xiaozhi_websocket_session_listen_stop_without_audio_stops_playback() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-stop-001&client_id=browser-stop-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -3124,7 +3350,7 @@ fn xiaozhi_websocket_session_listen_stop_without_audio_stops_playback() {
 
 #[test]
 fn xiaozhi_websocket_session_abort_stops_playback() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-abort-001&client_id=browser-abort-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -3144,7 +3370,7 @@ fn xiaozhi_websocket_session_abort_stops_playback() {
 
 #[test]
 fn xiaozhi_websocket_mcp_discovery_pages_device_tools() {
-    let server = standard_device_edge_server().expect("device edge server");
+    let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-mcp-disc-001&client_id=browser-mcp-disc-001 HTTP/1.1\r\nHost: domain\r\n\r\n",
     )
@@ -3247,7 +3473,7 @@ fn xiaozhi_mcp_tool_invocation_correlates_device_response() {
             .any(|tool| tool.name == "self.audio_speaker.set_volume")
     );
 
-    let (sender, receiver) = std::sync::mpsc::channel();
+    let (sender, receiver) = std::sync::mpsc::sync_channel(4);
     sdkwork_aiot_device_edge_runtime::register_active_ws_session(
         device_id,
         session_id,
@@ -3334,7 +3560,7 @@ fn xiaozhi_mcp_tool_invocation_times_out_without_device_response() {
         .is_none()
     );
 
-    let (sender, _receiver) = std::sync::mpsc::channel();
+    let (sender, _receiver) = std::sync::mpsc::sync_channel(4);
     sdkwork_aiot_device_edge_runtime::register_active_ws_session(
         device_id,
         session_id,

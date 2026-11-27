@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
+use sdkwork_aiot_storage::AiotStorageAssociation;
 use serde_json::Value;
-use sqlx::Row;
+use sqlx::{ColumnIndex, Decode, Row, Type};
 
 use crate::blocking_device_pool::DeviceDatabaseEngine;
 use crate::device_database::open_aiot_device_database_from_env;
@@ -50,21 +51,41 @@ impl FirmwareOtaCatalog {
             .map(Self::from_repository)
     }
 
+    /// Resolves a firmware hint only when the device has one unambiguous stored scope.
+    /// Callers with authenticated scope must use [`Self::resolve_for_device_in_scope`].
     pub fn resolve_for_device(&self, device_id: &str) -> Option<FirmwareOtaHint> {
+        let association = self.resolve_unique_device_scope(device_id)?;
+        self.resolve_for_device_in_scope(&association, device_id)
+    }
+
+    /// Resolves a pending deployment within the authenticated tenant and organization.
+    pub fn resolve_for_device_in_scope(
+        &self,
+        association: &AiotStorageAssociation,
+        device_id: &str,
+    ) -> Option<FirmwareOtaHint> {
         let device_id = device_id.trim();
         if device_id.is_empty() {
             return None;
         }
 
-        let deployment = self
-            .list_deployments_for_device(device_id, DEPLOYMENT_STATE_PENDING)
-            .into_iter()
-            .max_by(|left, right| left.deployment_id.cmp(&right.deployment_id))?;
+        let deployment = match self.list_deployments_for_device(
+            association,
+            device_id,
+            DEPLOYMENT_STATE_PENDING,
+        ) {
+            Ok(deployments) => deployments
+                .into_iter()
+                .max_by(|left, right| left.deployment_id.cmp(&right.deployment_id))?,
+            Err(error) => {
+                eprintln!("sdkwork-aiot firmware_deployment_query_failed error={error:?}");
+                return None;
+            }
+        };
 
         let artifact = self
             .get_entity(
-                deployment.tenant_id,
-                deployment.organization_id,
+                association,
                 ENTITY_FIRMWARE_ARTIFACT,
                 &deployment.artifact_id,
             )
@@ -76,11 +97,10 @@ impl FirmwareOtaCatalog {
             &artifact.resource_json,
         )?;
 
-        let _ = self.mark_deployment_offered(
-            deployment.tenant_id,
-            deployment.organization_id,
-            &deployment.deployment_id,
-        );
+        if let Err(error) = self.mark_deployment_offered(association, &deployment.deployment_id) {
+            eprintln!("sdkwork-aiot firmware_deployment_state_update_failed error={error:?}");
+            return None;
+        }
 
         Some(FirmwareOtaHint {
             version,
@@ -96,17 +116,29 @@ impl FirmwareOtaCatalog {
         organization_id: i64,
         deployment_id: &str,
     ) -> Result<(), PersistedEntityError> {
-        self.set_deployment_state(
-            tenant_id,
-            organization_id,
+        self.mark_deployment_completed_in_scope(
+            &AiotStorageAssociation::tenant_org(tenant_id, organization_id),
             deployment_id,
-            DEPLOYMENT_STATE_COMPLETED,
         )
     }
 
-    /// Marks the latest offered deployment for a device completed after OTA apply ingest.
+    /// Marks the latest offered deployment for an unambiguously scoped device completed.
+    /// Callers with authenticated scope must use
+    /// [`Self::mark_offered_deployment_completed_for_device_in_scope`].
     pub fn mark_offered_deployment_completed_for_device(
         &self,
+        device_id: &str,
+    ) -> Result<(), PersistedEntityError> {
+        let association = self
+            .resolve_unique_device_scope(device_id)
+            .ok_or(PersistedEntityError::NotFound)?;
+        self.mark_offered_deployment_completed_for_device_in_scope(&association, device_id)
+    }
+
+    /// Marks the latest offered deployment completed within the supplied tenant and organization.
+    pub fn mark_offered_deployment_completed_for_device_in_scope(
+        &self,
+        association: &AiotStorageAssociation,
         device_id: &str,
     ) -> Result<(), PersistedEntityError> {
         let device_id = device_id.trim();
@@ -115,45 +147,48 @@ impl FirmwareOtaCatalog {
         }
 
         let deployment = self
-            .list_deployments_for_device(device_id, DEPLOYMENT_STATE_OFFERED)
+            .list_deployments_for_device(association, device_id, DEPLOYMENT_STATE_OFFERED)?
             .into_iter()
             .max_by(|left, right| left.deployment_id.cmp(&right.deployment_id))
             .ok_or(PersistedEntityError::NotFound)?;
 
-        self.mark_deployment_completed(
-            deployment.tenant_id,
-            deployment.organization_id,
-            &deployment.deployment_id,
-        )
+        self.mark_deployment_completed_in_scope(association, &deployment.deployment_id)
+    }
+
+    /// Marks a deployment completed within the supplied tenant and organization.
+    fn mark_deployment_completed_in_scope(
+        &self,
+        association: &AiotStorageAssociation,
+        deployment_id: &str,
+    ) -> Result<(), PersistedEntityError> {
+        self.set_deployment_state(association, deployment_id, DEPLOYMENT_STATE_COMPLETED)
     }
 
     fn set_deployment_state(
         &self,
-        tenant_id: i64,
-        organization_id: i64,
+        association: &AiotStorageAssociation,
         deployment_id: &str,
         deployment_state: &str,
     ) -> Result<(), PersistedEntityError> {
-        use sdkwork_aiot_storage::AiotStorageAssociation;
-        let association = AiotStorageAssociation::tenant_org(tenant_id, organization_id);
         let Some(entity) =
             self.store
-                .get_entity(&association, ENTITY_FIRMWARE_DEPLOYMENT, deployment_id)
+                .get_entity(association, ENTITY_FIRMWARE_DEPLOYMENT, deployment_id)
         else {
             return Err(PersistedEntityError::NotFound);
         };
         let mut value: Value = serde_json::from_str(&entity.payload_json)
             .map_err(|_| PersistedEntityError::PersistenceFailure)?;
-        if let Some(object) = value.as_object_mut() {
-            object.insert(
-                "deploymentState".to_string(),
-                Value::String(deployment_state.to_string()),
-            );
-        }
+        let object = value
+            .as_object_mut()
+            .ok_or(PersistedEntityError::PersistenceFailure)?;
+        object.insert(
+            "deploymentState".to_string(),
+            Value::String(deployment_state.to_string()),
+        );
         let payload_json =
             serde_json::to_string(&value).map_err(|_| PersistedEntityError::PersistenceFailure)?;
         self.store.upsert_entity(
-            &association,
+            association,
             ENTITY_FIRMWARE_DEPLOYMENT,
             deployment_id,
             &payload_json,
@@ -162,15 +197,12 @@ impl FirmwareOtaCatalog {
 
     fn get_entity(
         &self,
-        tenant_id: i64,
-        organization_id: i64,
+        association: &AiotStorageAssociation,
         entity_kind: &str,
         entity_key: &str,
     ) -> Option<ScopedEntityRow> {
-        use sdkwork_aiot_storage::AiotStorageAssociation;
-        let association = AiotStorageAssociation::tenant_org(tenant_id, organization_id);
         self.store
-            .get_entity(&association, entity_kind, entity_key)
+            .get_entity(association, entity_kind, entity_key)
             .map(|entity| ScopedEntityRow {
                 payload_json: entity.payload_json,
             })
@@ -178,205 +210,180 @@ impl FirmwareOtaCatalog {
 
     fn mark_deployment_offered(
         &self,
-        tenant_id: i64,
-        organization_id: i64,
+        association: &AiotStorageAssociation,
         deployment_id: &str,
     ) -> Result<(), PersistedEntityError> {
-        self.set_deployment_state(
-            tenant_id,
-            organization_id,
-            deployment_id,
-            DEPLOYMENT_STATE_OFFERED,
-        )
+        self.set_deployment_state(association, deployment_id, DEPLOYMENT_STATE_OFFERED)
+    }
+
+    fn resolve_unique_device_scope(&self, device_id: &str) -> Option<AiotStorageAssociation> {
+        let device_id = device_id.trim();
+        if device_id.is_empty() {
+            return None;
+        }
+
+        self.store
+            .blocking_pool()
+            .run_owned(|pool| async move {
+                let sql = adapt_sqlite_placeholders(
+                    pool.dialect(),
+                    "SELECT tenant_id, organization_id
+                     FROM iot_device
+                     WHERE device_id = ?1
+                     LIMIT 2",
+                );
+                let scopes = match pool.engine() {
+                    DeviceDatabaseEngine::Sqlite => {
+                        let sqlite_pool = pool.sqlite_pool().ok_or(sqlx::Error::RowNotFound)?;
+                        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                            .bind(&device_id)
+                            .fetch_all(sqlite_pool)
+                            .await?;
+                        rows.into_iter()
+                            .map(|row| {
+                                Ok(AiotStorageAssociation::tenant_org(
+                                    row.try_get("tenant_id")?,
+                                    row.try_get("organization_id")?,
+                                ))
+                            })
+                            .collect::<Result<Vec<AiotStorageAssociation>, sqlx::Error>>()?
+                    }
+                    DeviceDatabaseEngine::Postgres => {
+                        let postgres_pool = pool.postgres_pool().ok_or(sqlx::Error::RowNotFound)?;
+                        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                            .bind(&device_id)
+                            .fetch_all(postgres_pool)
+                            .await?;
+                        rows.into_iter()
+                            .map(|row| {
+                                Ok(AiotStorageAssociation::tenant_org(
+                                    row.try_get("tenant_id")?,
+                                    row.try_get("organization_id")?,
+                                ))
+                            })
+                            .collect::<Result<Vec<AiotStorageAssociation>, sqlx::Error>>()?
+                    }
+                };
+                Ok::<Option<AiotStorageAssociation>, sqlx::Error>(if scopes.len() == 1 {
+                    scopes.into_iter().next()
+                } else {
+                    None
+                })
+            })
+            .ok()
+            .flatten()
     }
 
     fn list_deployments_for_device(
         &self,
+        association: &AiotStorageAssociation,
         device_id: &str,
         deployment_state: &str,
-    ) -> Vec<ParsedDeployment> {
+    ) -> Result<Vec<ParsedDeployment>, PersistedEntityError> {
+        let tenant_id = association.tenant_id;
+        let organization_id = association.organization_id;
         self.store
             .blocking_pool()
             .run_owned(|pool| async move {
                 let dialect = pool.dialect();
-                let device_scope_sql = adapt_sqlite_placeholders(
-                    dialect,
-                    "SELECT tenant_id, organization_id
-                     FROM iot_device
-                     WHERE device_id = ?1
-                     LIMIT 1",
-                );
                 let device_id = device_id.to_string();
                 let deployment_state = deployment_state.to_string();
-                let device_scope: Option<(i64, i64)> = match pool.engine() {
-                    DeviceDatabaseEngine::Sqlite => {
-                        let row = sqlx::query(sqlx::AssertSqlSafe(device_scope_sql.as_str()))
-                            .bind(&device_id)
-                            .fetch_optional(pool.sqlite_pool().expect("sqlite pool"))
-                            .await?;
-                        row.map(|row| {
-                            (
-                                row.try_get::<i64, _>("tenant_id").expect("tenant_id"),
-                                row.try_get::<i64, _>("organization_id")
-                                    .expect("organization_id"),
-                            )
-                        })
-                    }
-                    DeviceDatabaseEngine::Postgres => {
-                        let row = sqlx::query(sqlx::AssertSqlSafe(device_scope_sql.as_str()))
-                            .bind(&device_id)
-                            .fetch_optional(pool.postgres_pool().expect("postgres pool"))
-                            .await?;
-                        row.map(|row| {
-                            (
-                                row.try_get::<i64, _>("tenant_id").expect("tenant_id"),
-                                row.try_get::<i64, _>("organization_id")
-                                    .expect("organization_id"),
-                            )
-                        })
-                    }
-                };
-
                 let entity_kind = ENTITY_FIRMWARE_DEPLOYMENT.to_string();
                 let limit = MAX_OTA_DEPLOYMENT_SCAN;
 
-                fn map_deployment_rows(
-                    rows: Vec<sqlx::sqlite::SqliteRow>,
-                ) -> Vec<ParsedDeployment> {
-                    rows.into_iter()
-                        .filter_map(|row| {
-                            Some(ScopedEntityRow {
-                                payload_json: row.try_get("payload_json").ok()?,
-                            })
-                        })
-                        .filter_map(|row| parse_deployment_row(&row))
-                        .collect()
-                }
-
                 match pool.engine() {
                     DeviceDatabaseEngine::Sqlite => {
-                        if let Some((tenant_id, organization_id)) = device_scope {
-                            let list_sql = adapt_sqlite_placeholders(
-                                dialect,
-                                "SELECT payload_json
-                                 FROM iot_admin_entity
-                                 WHERE tenant_id = ?1
-                                   AND organization_id = ?2
-                                   AND entity_kind = ?3
-                                   AND status = 1
-                                   AND json_extract(payload_json, '$.deviceId') = ?4
-                                   AND json_extract(payload_json, '$.deploymentState') = ?5
-                                 ORDER BY entity_key DESC
-                                 LIMIT ?6",
-                            );
-                            let rows = sqlx::query(sqlx::AssertSqlSafe(list_sql.as_str()))
-                                .bind(tenant_id)
-                                .bind(organization_id)
-                                .bind(&entity_kind)
-                                .bind(&device_id)
-                                .bind(&deployment_state)
-                                .bind(limit)
-                                .fetch_all(pool.sqlite_pool().expect("sqlite pool"))
-                                .await?;
-                            Ok::<Vec<ParsedDeployment>, sqlx::Error>(map_deployment_rows(rows))
-                        } else {
-                            let list_sql = adapt_sqlite_placeholders(
-                                dialect,
-                                "SELECT payload_json
-                                 FROM iot_admin_entity
-                                 WHERE entity_kind = ?1
-                                   AND status = 1
-                                   AND json_extract(payload_json, '$.deviceId') = ?2
-                                   AND json_extract(payload_json, '$.deploymentState') = ?3
-                                 ORDER BY entity_key DESC
-                                 LIMIT ?4",
-                            );
-                            let rows = sqlx::query(sqlx::AssertSqlSafe(list_sql.as_str()))
-                                .bind(&entity_kind)
-                                .bind(&device_id)
-                                .bind(&deployment_state)
-                                .bind(limit)
-                                .fetch_all(pool.sqlite_pool().expect("sqlite pool"))
-                                .await?;
-                            Ok::<Vec<ParsedDeployment>, sqlx::Error>(map_deployment_rows(rows))
-                        }
+                        let list_sql = adapt_sqlite_placeholders(
+                            dialect,
+                            "SELECT payload_json
+                             FROM iot_admin_entity
+                             WHERE tenant_id = ?1
+                               AND organization_id = ?2
+                               AND entity_kind = ?3
+                               AND status = 1
+                               AND json_extract(payload_json, '$.deviceId') = ?4
+                               AND json_extract(payload_json, '$.deploymentState') = ?5
+                             ORDER BY entity_key DESC
+                             LIMIT ?6",
+                        );
+                        let rows = sqlx::query(sqlx::AssertSqlSafe(list_sql.as_str()))
+                            .bind(tenant_id)
+                            .bind(organization_id)
+                            .bind(&entity_kind)
+                            .bind(&device_id)
+                            .bind(&deployment_state)
+                            .bind(limit)
+                            .fetch_all(
+                                pool.sqlite_pool()
+                                    .ok_or(PersistedEntityError::PersistenceFailure)?,
+                            )
+                            .await
+                            .map_err(|_| PersistedEntityError::PersistenceFailure)?;
+                        Ok::<Vec<ParsedDeployment>, PersistedEntityError>(parse_deployment_rows(
+                            rows,
+                        )?)
                     }
                     DeviceDatabaseEngine::Postgres => {
-                        if let Some((tenant_id, organization_id)) = device_scope {
-                            let list_sql = adapt_sqlite_placeholders(
-                                dialect,
-                                "SELECT payload_json
-                                 FROM iot_admin_entity
-                                 WHERE tenant_id = ?1
-                                   AND organization_id = ?2
-                                   AND entity_kind = ?3
-                                   AND status = 1
-                                   AND payload_json::jsonb ->> 'deviceId' = ?4
-                                   AND payload_json::jsonb ->> 'deploymentState' = ?5
-                                 ORDER BY entity_key DESC
-                                 LIMIT ?6",
-                            );
-                            let rows = sqlx::query(sqlx::AssertSqlSafe(list_sql.as_str()))
-                                .bind(tenant_id)
-                                .bind(organization_id)
-                                .bind(&entity_kind)
-                                .bind(&device_id)
-                                .bind(&deployment_state)
-                                .bind(limit)
-                                .fetch_all(pool.postgres_pool().expect("postgres pool"))
-                                .await?;
-                            Ok::<Vec<ParsedDeployment>, sqlx::Error>(
-                                rows.into_iter()
-                                    .filter_map(|row| {
-                                        Some(ScopedEntityRow {
-                                            payload_json: row.try_get("payload_json").ok()?,
-                                        })
-                                    })
-                                    .filter_map(|row| parse_deployment_row(&row))
-                                    .collect(),
+                        let list_sql = adapt_sqlite_placeholders(
+                            dialect,
+                            "SELECT payload_json
+                             FROM iot_admin_entity
+                             WHERE tenant_id = ?1
+                               AND organization_id = ?2
+                               AND entity_kind = ?3
+                               AND status = 1
+                               AND payload_json::jsonb ->> 'deviceId' = ?4
+                               AND payload_json::jsonb ->> 'deploymentState' = ?5
+                             ORDER BY entity_key DESC
+                             LIMIT ?6",
+                        );
+                        let rows = sqlx::query(sqlx::AssertSqlSafe(list_sql.as_str()))
+                            .bind(tenant_id)
+                            .bind(organization_id)
+                            .bind(&entity_kind)
+                            .bind(&device_id)
+                            .bind(&deployment_state)
+                            .bind(limit)
+                            .fetch_all(
+                                pool.postgres_pool()
+                                    .ok_or(PersistedEntityError::PersistenceFailure)?,
                             )
-                        } else {
-                            let list_sql = adapt_sqlite_placeholders(
-                                dialect,
-                                "SELECT payload_json
-                                 FROM iot_admin_entity
-                                 WHERE entity_kind = ?1
-                                   AND status = 1
-                                   AND payload_json::jsonb ->> 'deviceId' = ?2
-                                   AND payload_json::jsonb ->> 'deploymentState' = ?3
-                                 ORDER BY entity_key DESC
-                                 LIMIT ?4",
-                            );
-                            let rows = sqlx::query(sqlx::AssertSqlSafe(list_sql.as_str()))
-                                .bind(&entity_kind)
-                                .bind(&device_id)
-                                .bind(&deployment_state)
-                                .bind(limit)
-                                .fetch_all(pool.postgres_pool().expect("postgres pool"))
-                                .await?;
-                            Ok::<Vec<ParsedDeployment>, sqlx::Error>(
-                                rows.into_iter()
-                                    .filter_map(|row| {
-                                        Some(ScopedEntityRow {
-                                            payload_json: row.try_get("payload_json").ok()?,
-                                        })
-                                    })
-                                    .filter_map(|row| parse_deployment_row(&row))
-                                    .collect(),
-                            )
-                        }
+                            .await
+                            .map_err(|_| PersistedEntityError::PersistenceFailure)?;
+                        Ok::<Vec<ParsedDeployment>, PersistedEntityError>(parse_deployment_rows(
+                            rows,
+                        )?)
                     }
                 }
             })
-            .unwrap_or_default()
+            .map_err(|error| {
+                eprintln!("sdkwork-aiot firmware_deployment_query_failed error={error:?}");
+                PersistedEntityError::PersistenceFailure
+            })
     }
+}
+
+fn parse_deployment_rows<R>(rows: Vec<R>) -> Result<Vec<ParsedDeployment>, PersistedEntityError>
+where
+    R: Row,
+    usize: ColumnIndex<R>,
+    for<'r> String: Decode<'r, R::Database> + Type<R::Database>,
+{
+    rows.into_iter()
+        .map(|row| {
+            let row = ScopedEntityRow {
+                payload_json: row
+                    .try_get(0usize)
+                    .map_err(|_| PersistedEntityError::PersistenceFailure)?,
+            };
+            parse_deployment_row(&row).ok_or(PersistedEntityError::PersistenceFailure)
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone)]
 struct ParsedDeployment {
     deployment_id: String,
-    tenant_id: i64,
-    organization_id: i64,
     artifact_id: String,
     force: u32,
 }
@@ -392,8 +399,6 @@ fn parse_deployment_row(row: &ScopedEntityRow) -> Option<ParsedDeployment> {
     let value: Value = serde_json::from_str(&row.payload_json).ok()?;
     Some(ParsedDeployment {
         deployment_id: value.get("deploymentId")?.as_str()?.to_string(),
-        tenant_id: value.get("tenantId")?.as_i64()?,
-        organization_id: value.get("organizationId")?.as_i64()?,
         artifact_id: value.get("artifactId")?.as_str()?.to_string(),
         force: value
             .get("force")
@@ -513,7 +518,6 @@ fn firmware_download_base_url() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sdkwork_aiot_storage::AiotStorageAssociation;
 
     #[test]
     fn resolve_firmware_download_url_prefers_explicit_download_url() {
@@ -579,7 +583,7 @@ mod tests {
             .expect("deployment");
 
         let hint = catalog
-            .resolve_for_device("device-ota-001")
+            .resolve_for_device_in_scope(&association, "device-ota-001")
             .expect("ota hint");
         assert_eq!(hint.version, "2.0.0");
         assert_eq!(hint.url, "https://cdn.example.com/fw-2.bin");
@@ -597,18 +601,149 @@ mod tests {
             .contains(r#""deploymentState":"offered""#));
 
         assert!(
-            catalog.resolve_for_device("device-ota-001").is_none(),
+            catalog
+                .resolve_for_device_in_scope(&association, "device-ota-001")
+                .is_none(),
             "offered deployments must not be re-served on subsequent OTA polls",
         );
 
         catalog
-            .mark_offered_deployment_completed_for_device("device-ota-001")
+            .mark_offered_deployment_completed_for_device_in_scope(&association, "device-ota-001")
             .expect("complete offered deployment");
         assert!(
             catalog
-                .mark_offered_deployment_completed_for_device("device-ota-001")
+                .mark_offered_deployment_completed_for_device_in_scope(
+                    &association,
+                    "device-ota-001",
+                )
                 .is_err(),
             "completed deployments must not be completed twice",
         );
+        assert!(
+            catalog.resolve_for_device("device-ota-001").is_none(),
+            "legacy device-only lookup must not fall back to deployment rows",
+        );
+    }
+
+    #[test]
+    fn catalog_fails_closed_when_the_latest_deployment_is_malformed() {
+        let store = PersistedEntityRepository::new_in_memory().expect("repo");
+        let catalog = FirmwareOtaCatalog::from_repository(
+            PersistedEntityRepository::from_blocking_pool(store.blocking_pool())
+                .expect("repo clone"),
+        );
+        let association = AiotStorageAssociation::tenant_org(100001, 0);
+        store
+            .upsert_entity(
+                &association,
+                ENTITY_FIRMWARE_DEPLOYMENT,
+                "firmware-deployment-0001",
+                r#"{"deploymentId":"firmware-deployment-0001","artifactId":"artifact-1","deviceId":"device-ota-001","deploymentState":"pending"}"#,
+            )
+            .expect("older deployment");
+        store
+            .upsert_entity(
+                &association,
+                ENTITY_FIRMWARE_DEPLOYMENT,
+                "firmware-deployment-0002",
+                "{not-json",
+            )
+            .expect("malformed deployment");
+
+        assert!(catalog
+            .resolve_for_device_in_scope(&association, "device-ota-001")
+            .is_none());
+        let older = store
+            .get_entity(
+                &association,
+                ENTITY_FIRMWARE_DEPLOYMENT,
+                "firmware-deployment-0001",
+            )
+            .expect("older deployment");
+        assert!(older
+            .payload_json
+            .contains(r#""deploymentState":"pending""#));
+    }
+
+    #[test]
+    fn catalog_scoped_resolution_and_completion_isolate_tenant_and_organization() {
+        let store = PersistedEntityRepository::new_in_memory().expect("repo");
+        let catalog = FirmwareOtaCatalog::from_repository(
+            PersistedEntityRepository::from_blocking_pool(store.blocking_pool())
+                .expect("repo clone"),
+        );
+        let scopes = [
+            AiotStorageAssociation::tenant_org(100001, 10),
+            AiotStorageAssociation::tenant_org(100001, 11),
+            AiotStorageAssociation::tenant_org(100002, 10),
+        ];
+
+        for (index, association) in scopes.iter().enumerate() {
+            let version = format!("2.{index}.0");
+            let artifact_payload = format!(
+                r#"{{"artifactId":"shared-artifact","version":"{version}","resourceJson":"{{\"downloadUrl\":\"https://cdn.example.com/fw-{version}.bin\"}}"}}"#
+            );
+            store
+                .upsert_entity(
+                    association,
+                    ENTITY_FIRMWARE_ARTIFACT,
+                    "shared-artifact",
+                    &artifact_payload,
+                )
+                .expect("artifact");
+            let deployment_payload = format!(
+                r#"{{"deploymentId":"shared-deployment","tenantId":{},"organizationId":{},"artifactId":"shared-artifact","deviceId":"shared-device","deploymentState":"pending","force":1}}"#,
+                association.tenant_id, association.organization_id
+            );
+            store
+                .upsert_entity(
+                    association,
+                    ENTITY_FIRMWARE_DEPLOYMENT,
+                    "shared-deployment",
+                    &deployment_payload,
+                )
+                .expect("deployment");
+        }
+
+        for (index, association) in scopes.iter().enumerate() {
+            let hint = catalog
+                .resolve_for_device_in_scope(association, "shared-device")
+                .expect("scoped ota hint");
+            assert_eq!(hint.version, format!("2.{index}.0"));
+        }
+
+        let foreign = AiotStorageAssociation::tenant_org(100003, 12);
+        assert!(
+            catalog
+                .resolve_for_device_in_scope(&foreign, "shared-device")
+                .is_none(),
+            "another scope must not receive a same-device deployment"
+        );
+        assert!(
+            catalog.resolve_for_device("shared-device").is_none(),
+            "ambiguous device-only lookup must fail closed"
+        );
+        assert!(
+            catalog
+                .mark_offered_deployment_completed_for_device("shared-device")
+                .is_err(),
+            "ambiguous device-only completion must fail closed"
+        );
+
+        catalog
+            .mark_offered_deployment_completed_for_device_in_scope(&scopes[0], "shared-device")
+            .expect("complete scoped deployment");
+        for (index, association) in scopes.iter().enumerate() {
+            let entity = store
+                .get_entity(association, ENTITY_FIRMWARE_DEPLOYMENT, "shared-deployment")
+                .expect("deployment entity");
+            let expected = if index == 0 { "completed" } else { "offered" };
+            assert!(
+                entity
+                    .payload_json
+                    .contains(&format!(r#""deploymentState":"{expected}""#)),
+                "scope {association:?} retained its own deployment state"
+            );
+        }
     }
 }

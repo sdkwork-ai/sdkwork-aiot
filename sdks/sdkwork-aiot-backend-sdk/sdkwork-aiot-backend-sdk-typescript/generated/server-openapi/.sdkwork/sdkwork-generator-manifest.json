@@ -3,7 +3,7 @@
   "generator": "@sdkwork/sdk-generator",
   "sdk": {
     "name": "sdkwork-aiot-backend-sdk",
-    "version": "0.1.18",
+    "version": "0.1.20",
     "language": "typescript",
     "sdkType": "backend",
     "protocol": "http",
@@ -12,7 +12,7 @@
   "generatedFiles": [
     {
       "path": "bin/publish-core.mjs",
-      "sha256": "a47e95119bf3eafcbcb2102f7024c147f967924e4e3f343d1a29effb4b6765df"
+      "sha256": "6c2553df857f332f1a19e552f24b3320632d898eea5bd7a75fa5dc13a84b141b"
     },
     {
       "path": "bin/publish.ps1",
@@ -32,7 +32,7 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "84f01bb8f0b9df2e1b49abfa014bfd4fd1345a7fcd1af68bb9e08cc2b3d21286"
+      "sha256": "2a63a524be6df602efdcd4d4cb9b31e5eba40c418782e02fe7d2382e5780ea4e"
     },
     {
       "path": "LICENSE",
@@ -40,7 +40,7 @@
     },
     {
       "path": "package.json",
-      "sha256": "dc521438a0c2abfd4ff5f3f95322efbfe102b28957b209e2a681c5fb48500581"
+      "sha256": "37282f7a592fcbb9dd96bc338ad5429a66956f44df5bf4dc250e2e176fa5486d"
     },
     {
       "path": "README.md",
@@ -48,7 +48,7 @@
     },
     {
       "path": "sdkwork-sdk.json",
-      "sha256": "908aee23885c05b5670dcde75e766474ace603efe8b987ec80b330b233221628"
+      "sha256": "1104abb9a6a290fbca665bd330a53c70f6e3ec3cf64acef0d1afb2b8787dd1e8"
     },
     {
       "path": "src/api/base.ts",
@@ -440,7 +440,7 @@
     },
     {
       "path": "src/types/media-resource.ts",
-      "sha256": "f604bf84f0a297ff88528f7757c01c5da1aa6ee8fe1e244805f37fb0b685ea5a"
+      "sha256": "b01657620a2d8cd2e4fb5815a2ea0ceaf32d34a5c5522b05676d75a51cc765c9"
     },
     {
       "path": "src/types/media-source.ts",

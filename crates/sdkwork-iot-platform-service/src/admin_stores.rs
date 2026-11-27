@@ -2,8 +2,12 @@ use std::sync::Arc;
 
 use sdkwork_aiot_storage::{
     paginate_vec, AiotOffsetListResult, AiotStorageAssociation, OffsetListPageParams,
+    MAX_LIST_PAGE_SIZE,
 };
-use sdkwork_aiot_storage_sqlx::PersistedEntityRepository;
+use sdkwork_aiot_storage_sqlx::{
+    PersistedEntityError, PersistedEntityOrdinalAllocation, PersistedEntityRecord,
+    PersistedEntityRepository, PersistedEntityStatusFilter,
+};
 use sdkwork_iot_device_service::{CapabilityDefinition, CapabilityKind};
 
 use crate::{
@@ -39,14 +43,17 @@ where
     F: Fn(&str) -> Option<T>,
 {
     match page {
-        Ok(page) => Ok(AiotOffsetListResult {
-            items: page
+        Ok(page) => {
+            let items = page
                 .items
                 .into_iter()
-                .filter_map(|entity| parse(&entity.payload_json))
-                .collect(),
-            total: page.total,
-        }),
+                .map(|entity| {
+                    parse(&entity.payload_json)
+                        .ok_or(AiotCatalogRepositoryError::StorageFailure)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(AiotOffsetListResult { items, total: page.total })
+        }
         Err(_) => Err(AiotCatalogRepositoryError::StorageFailure),
     }
 }
@@ -62,14 +69,17 @@ where
     F: Fn(&str) -> Option<T>,
 {
     match page {
-        Ok(page) => Ok(AiotOffsetListResult {
-            items: page
+        Ok(page) => {
+            let items = page
                 .items
                 .into_iter()
-                .filter_map(|entity| parse(&entity.payload_json))
-                .collect(),
-            total: page.total,
-        }),
+                .map(|entity| {
+                    parse(&entity.payload_json)
+                        .ok_or(AiotFirmwareRepositoryError::StorageFailure)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(AiotOffsetListResult { items, total: page.total })
+        }
         Err(_) => Err(AiotFirmwareRepositoryError::StorageFailure),
     }
 }
@@ -148,17 +158,6 @@ impl AiotCatalogRepositoryHandle {
         self.memory.get_product(association, product_id)
     }
 
-    pub fn list_products(&self, association: &AiotStorageAssociation) -> Vec<AiotProductRecord> {
-        if let Some(store) = &self.store {
-            return store
-                .list_entities(association, ENTITY_PRODUCT)
-                .into_iter()
-                .filter_map(|entity| parse_product_record(&entity.payload_json))
-                .collect();
-        }
-        self.memory.list_products(association)
-    }
-
     pub fn list_products_page(
         &self,
         association: &AiotStorageAssociation,
@@ -186,7 +185,23 @@ impl AiotCatalogRepositoryHandle {
         association: &AiotStorageAssociation,
         params: OffsetListPageParams,
     ) -> Result<AiotOffsetListResult<AiotProductRecord>, AiotCatalogRepositoryError> {
+        if let Some(store) = &self.store {
+            let excluded_statuses = PRODUCT_INACTIVE_STATUSES
+                .iter()
+                .map(|status| (*status).to_string())
+                .collect();
+            return map_persisted_entity_page(
+                store.list_entities_page_with_status_filter(
+                    association,
+                    ENTITY_PRODUCT,
+                    Some(PersistedEntityStatusFilter::Exclude(excluded_statuses)),
+                    params,
+                ),
+                parse_product_record,
+            );
+        }
         let active: Vec<AiotProductRecord> = self
+            .memory
             .list_products(association)
             .into_iter()
             .filter(|record| is_active_product_status(&record.status))
@@ -302,20 +317,6 @@ impl AiotCatalogRepositoryHandle {
         }
         self.memory
             .get_hardware_profile(association, hardware_profile_id)
-    }
-
-    pub fn list_hardware_profiles(
-        &self,
-        association: &AiotStorageAssociation,
-    ) -> Vec<AiotHardwareProfileRecord> {
-        if let Some(store) = &self.store {
-            return store
-                .list_entities(association, ENTITY_HARDWARE_PROFILE)
-                .into_iter()
-                .filter_map(|entity| parse_hardware_profile_record(&entity.payload_json))
-                .collect();
-        }
-        self.memory.list_hardware_profiles(association)
     }
 
     pub fn list_hardware_profiles_page(
@@ -446,20 +447,6 @@ impl AiotCatalogRepositoryHandle {
         }
         self.memory
             .get_protocol_profile(association, protocol_profile_id)
-    }
-
-    pub fn list_protocol_profiles(
-        &self,
-        association: &AiotStorageAssociation,
-    ) -> Vec<AiotProtocolProfileRecord> {
-        if let Some(store) = &self.store {
-            return store
-                .list_entities(association, ENTITY_PROTOCOL_PROFILE)
-                .into_iter()
-                .filter_map(|entity| parse_protocol_profile_record(&entity.payload_json))
-                .collect();
-        }
-        self.memory.list_protocol_profiles(association)
     }
 
     pub fn list_protocol_profiles_page(
@@ -595,20 +582,6 @@ impl AiotCatalogRepositoryHandle {
         self.memory.get_seed_capability_model(capability_model_id)
     }
 
-    pub fn list_capability_models(
-        &self,
-        association: &AiotStorageAssociation,
-    ) -> Vec<AiotCapabilityModelRecord> {
-        if let Some(store) = &self.store {
-            return store
-                .list_entities(association, ENTITY_CAPABILITY_MODEL)
-                .into_iter()
-                .filter_map(|entity| parse_capability_model_record(&entity.payload_json))
-                .collect();
-        }
-        self.memory.list_capability_models(association)
-    }
-
     pub fn list_capability_models_page(
         &self,
         association: &AiotStorageAssociation,
@@ -724,20 +697,6 @@ impl AiotFirmwareRepositoryHandle {
         self.memory.create_artifact(association, payload)
     }
 
-    pub fn list_artifacts(
-        &self,
-        association: &AiotStorageAssociation,
-    ) -> Vec<AiotFirmwareArtifactRecord> {
-        if let Some(store) = &self.store {
-            return store
-                .list_entities(association, ENTITY_FIRMWARE_ARTIFACT)
-                .into_iter()
-                .filter_map(|entity| parse_firmware_artifact(&entity.payload_json))
-                .collect();
-        }
-        self.memory.list_artifacts(association)
-    }
-
     pub fn list_artifacts_page(
         &self,
         association: &AiotStorageAssociation,
@@ -765,7 +724,21 @@ impl AiotFirmwareRepositoryHandle {
         association: &AiotStorageAssociation,
         params: OffsetListPageParams,
     ) -> Result<AiotOffsetListResult<AiotFirmwareArtifactRecord>, AiotFirmwareRepositoryError> {
+        if let Some(store) = &self.store {
+            return map_persisted_entity_page_firmware(
+                store.list_entities_page_with_status_filter(
+                    association,
+                    ENTITY_FIRMWARE_ARTIFACT,
+                    Some(PersistedEntityStatusFilter::Include(vec![
+                        FIRMWARE_STATUS_PUBLISHED.to_string(),
+                    ])),
+                    params,
+                ),
+                parse_firmware_artifact,
+            );
+        }
         let published: Vec<AiotFirmwareArtifactRecord> = self
+            .memory
             .list_artifacts(association)
             .into_iter()
             .filter(|artifact| {
@@ -842,49 +815,78 @@ impl AiotFirmwareRepositoryHandle {
             {
                 return Err(AiotFirmwareRepositoryError::InvalidReference);
             }
-            let rollout_id = next_firmware_rollout_id(store, &association);
-            let record = AiotFirmwareRolloutRecord {
-                rollout_id: rollout_id.clone(),
+            let mut allocations = vec![PersistedEntityOrdinalAllocation {
+                entity_kind: ENTITY_FIRMWARE_ROLLOUT.to_string(),
+                count: 1,
+            }];
+            if !target_device_ids.is_empty() {
+                allocations.push(PersistedEntityOrdinalAllocation {
+                    entity_kind: ENTITY_FIRMWARE_DEPLOYMENT.to_string(),
+                    count: target_device_ids.len(),
+                });
+            }
+            let force = rollout_force_from_policy(&payload.target_policy_json);
+            let ranges = store
+                .create_entities_with_ordinals(
+                    &association,
+                    &allocations,
+                    |ranges, allocation_index, item_index, ordinal| {
+                        let Some(rollout_range) = ranges.first() else {
+                            return Err(PersistedEntityError::PersistenceFailure);
+                        };
+                        let rollout_id =
+                            format!("firmware-rollout-{:04}", rollout_range.first_ordinal);
+                        match allocation_index {
+                            0 => Ok(PersistedEntityRecord {
+                                entity_kind: ENTITY_FIRMWARE_ROLLOUT.to_string(),
+                                entity_key: rollout_id.clone(),
+                                payload_json: firmware_rollout_json(&AiotFirmwareRolloutRecord {
+                                    rollout_id,
+                                    tenant_id: association.tenant_id,
+                                    organization_id: association.organization_id,
+                                    artifact_id: payload.artifact_id.clone(),
+                                    target_policy_json: payload.target_policy_json.clone(),
+                                    status: "accepted".to_string(),
+                                }),
+                            }),
+                            1 => {
+                                let Some(device_id) = target_device_ids.get(item_index) else {
+                                    return Err(PersistedEntityError::PersistenceFailure);
+                                };
+                                let deployment_id = format!("firmware-deployment-{ordinal:04}");
+                                Ok(PersistedEntityRecord {
+                                    entity_kind: ENTITY_FIRMWARE_DEPLOYMENT.to_string(),
+                                    entity_key: deployment_id.clone(),
+                                    payload_json: firmware_deployment_payload_json(
+                                        &deployment_id,
+                                        &association,
+                                        &rollout_id,
+                                        &payload.artifact_id,
+                                        device_id,
+                                        force,
+                                    ),
+                                })
+                            }
+                            _ => Err(PersistedEntityError::PersistenceFailure),
+                        }
+                    },
+                )
+                .map_err(|_| AiotFirmwareRepositoryError::StorageFailure)?;
+            let rollout_id = ranges
+                .first()
+                .map(|range| format!("firmware-rollout-{:04}", range.first_ordinal))
+                .ok_or(AiotFirmwareRepositoryError::StorageFailure)?;
+            return Ok(AiotFirmwareRolloutRecord {
+                rollout_id,
                 tenant_id: association.tenant_id,
                 organization_id: association.organization_id,
-                artifact_id: payload.artifact_id.clone(),
-                target_policy_json: payload.target_policy_json.clone(),
+                artifact_id: payload.artifact_id,
+                target_policy_json: payload.target_policy_json,
                 status: "accepted".to_string(),
-            };
-            store
-                .upsert_entity(
-                    &association,
-                    ENTITY_FIRMWARE_ROLLOUT,
-                    &rollout_id,
-                    &firmware_rollout_json(&record),
-                )
-                .map_err(|_| AiotFirmwareRepositoryError::RolloutNotFound)?;
-            plan_firmware_deployments(
-                store.as_ref(),
-                &association,
-                &rollout_id,
-                &payload.artifact_id,
-                &payload.target_policy_json,
-                target_device_ids,
-            );
-            return Ok(record);
+            });
         }
         self.memory
             .create_rollout(association, payload, target_device_ids)
-    }
-
-    pub fn list_rollouts(
-        &self,
-        association: &AiotStorageAssociation,
-    ) -> Vec<AiotFirmwareRolloutRecord> {
-        if let Some(store) = &self.store {
-            return store
-                .list_entities(association, ENTITY_FIRMWARE_ROLLOUT)
-                .into_iter()
-                .filter_map(|entity| parse_firmware_rollout(&entity.payload_json))
-                .collect();
-        }
-        self.memory.list_rollouts(association)
     }
 
     pub fn list_rollouts_page(
@@ -969,54 +971,6 @@ fn next_firmware_artifact_id(
         .next_entity_ordinal(association, ENTITY_FIRMWARE_ARTIFACT)
         .unwrap_or(1);
     format!("firmware-artifact-{next:04}")
-}
-
-fn next_firmware_rollout_id(
-    store: &PersistedEntityRepository,
-    association: &AiotStorageAssociation,
-) -> String {
-    let next = store
-        .next_entity_ordinal(association, ENTITY_FIRMWARE_ROLLOUT)
-        .unwrap_or(1);
-    format!("firmware-rollout-{next:04}")
-}
-
-fn next_firmware_deployment_id(
-    store: &PersistedEntityRepository,
-    association: &AiotStorageAssociation,
-) -> String {
-    let next = store
-        .next_entity_ordinal(association, ENTITY_FIRMWARE_DEPLOYMENT)
-        .unwrap_or(1);
-    format!("firmware-deployment-{next:04}")
-}
-
-fn plan_firmware_deployments(
-    store: &PersistedEntityRepository,
-    association: &AiotStorageAssociation,
-    rollout_id: &str,
-    artifact_id: &str,
-    target_policy_json: &str,
-    target_device_ids: &[String],
-) {
-    let force = rollout_force_from_policy(target_policy_json);
-    for device_id in target_device_ids {
-        let deployment_id = next_firmware_deployment_id(store, association);
-        let payload_json = firmware_deployment_payload_json(
-            &deployment_id,
-            association,
-            rollout_id,
-            artifact_id,
-            device_id,
-            force,
-        );
-        let _ = store.upsert_entity(
-            association,
-            ENTITY_FIRMWARE_DEPLOYMENT,
-            &deployment_id,
-            &payload_json,
-        );
-    }
 }
 
 fn build_firmware_artifact_record(
@@ -1406,4 +1360,310 @@ fn json_string_array(value: &serde_json::Value) -> Option<Vec<String>> {
         .iter()
         .map(|item| item.as_str().map(str::to_string))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+
+    use sdkwork_aiot_storage_sqlx::{
+        BlockingDevicePool, BlockingSqlitePool, PersistedEntityRepository,
+    };
+
+    use super::*;
+
+    static NEXT_ROLLOUT_TEST_DATABASE: AtomicU64 = AtomicU64::new(1);
+
+    fn list_persisted_entities(
+        store: &PersistedEntityRepository,
+        association: &AiotStorageAssociation,
+        entity_kind: &str,
+    ) -> Vec<PersistedEntityRecord> {
+        let page = store
+            .list_entities_page(
+                association,
+                entity_kind,
+                OffsetListPageParams::parse(Some(1), Some(i64::from(MAX_LIST_PAGE_SIZE))),
+            )
+            .expect("persisted entity page");
+        assert!(
+            page.total <= i64::from(MAX_LIST_PAGE_SIZE),
+            "test fixture exceeds the bounded query page"
+        );
+        page.items
+    }
+
+    fn persisted_firmware_repository() -> (Arc<PersistedEntityRepository>, BlockingSqlitePool) {
+        let database_id = NEXT_ROLLOUT_TEST_DATABASE.fetch_add(1, Ordering::Relaxed);
+        let sqlite = BlockingSqlitePool::connect(&format!(
+            "file:sdkwork-aiot-firmware-rollout-test-{database_id}?mode=memory&cache=shared"
+        ))
+        .expect("rollout test database");
+        let store = Arc::new(
+            PersistedEntityRepository::from_blocking_pool(BlockingDevicePool::Sqlite(
+                sqlite.clone(),
+            ))
+            .expect("rollout entity store"),
+        );
+        (store, sqlite)
+    }
+
+    fn seed_firmware_artifact(
+        repository: &AiotFirmwareRepositoryHandle,
+        association: &AiotStorageAssociation,
+    ) -> String {
+        repository
+            .create_artifact(
+                association.clone(),
+                AiotFirmwareArtifactCreatePayload {
+                    artifact_key: "firmware.bin".to_string(),
+                    version: "1.0.0".to_string(),
+                    resource_json: r#"{"url":"https://example.test/firmware.bin"}"#.to_string(),
+                    media_resource_id: "media-1".to_string(),
+                    object_blob_id: None,
+                    sha256: "0".repeat(64),
+                    signature: None,
+                    target_chip_family: None,
+                    target_runtime_profile: None,
+                },
+            )
+            .expect("seed firmware artifact")
+            .artifact_id
+    }
+
+    fn rollout_payload(artifact_id: String) -> AiotFirmwareRolloutCreatePayload {
+        AiotFirmwareRolloutCreatePayload {
+            artifact_id,
+            target_policy_json: r#"{"scope":"devices","force":2}"#.to_string(),
+        }
+    }
+
+    fn target_device_ids(count: usize) -> Vec<String> {
+        (0..count)
+            .map(|index| format!("device-{index:04}"))
+            .collect()
+    }
+
+    #[test]
+    fn persisted_registration_catalog_filters_before_pagination() {
+        let (store, _sqlite) = persisted_firmware_repository();
+        let repository = AiotCatalogRepositoryHandle::from_entity_store(Arc::clone(&store));
+        let association = AiotStorageAssociation::tenant_org(100001, 20);
+        for (product_id, status) in [
+            ("product-archived", Some("archived")),
+            ("product-active", Some("active")),
+            ("product-disabled", Some("disabled")),
+            ("product-custom", Some("custom")),
+        ] {
+            let product = repository
+                .create_product(
+                    association.clone(),
+                    AiotProductCreatePayload {
+                        product_id: product_id.to_string(),
+                        display_name: product_id.to_string(),
+                        default_hardware_profile_id: "hardware-default".to_string(),
+                        default_protocol_profile_id: "protocol-default".to_string(),
+                        default_capability_model_id: "capability-default".to_string(),
+                    },
+                )
+                .expect("create product");
+            if let Some(status) = status {
+                repository
+                    .update_product(
+                        association.clone(),
+                        &product.product_id,
+                        AiotProductUpdatePayload {
+                            status: Some(status.to_string()),
+                            ..AiotProductUpdatePayload::default()
+                        },
+                    )
+                    .expect("update product status");
+            }
+        }
+
+        let first = repository
+            .list_products_page_for_registration(
+                &association,
+                OffsetListPageParams::parse(Some(1), Some(1)),
+            )
+            .expect("first registration page");
+        assert_eq!(first.total, 2);
+        assert_eq!(first.items[0].product_id, "product-active");
+        let second = repository
+            .list_products_page_for_registration(
+                &association,
+                OffsetListPageParams::parse(Some(2), Some(1)),
+            )
+            .expect("second registration page");
+        assert_eq!(second.total, 2);
+        assert_eq!(second.items[0].product_id, "product-custom");
+    }
+
+    #[test]
+    fn persisted_published_firmware_catalog_filters_before_pagination() {
+        let (store, _sqlite) = persisted_firmware_repository();
+        let repository = AiotFirmwareRepositoryHandle::from_entity_store(Arc::clone(&store));
+        let association = AiotStorageAssociation::tenant_org(100001, 21);
+        let mut published_id = String::new();
+        for index in 0..3 {
+            let artifact = repository
+                .create_artifact(
+                    association.clone(),
+                    AiotFirmwareArtifactCreatePayload {
+                        artifact_key: format!("firmware-{index}.bin"),
+                        version: "1.0.0".to_string(),
+                        resource_json: "{}".to_string(),
+                        media_resource_id: "media-1".to_string(),
+                        object_blob_id: None,
+                        sha256: "0".repeat(64),
+                        signature: None,
+                        target_chip_family: None,
+                        target_runtime_profile: None,
+                    },
+                )
+                .expect("create artifact");
+            if index == 1 {
+                let updated = repository
+                    .update_artifact(
+                        association.clone(),
+                        &artifact.artifact_id,
+                        AiotFirmwareArtifactUpdatePayload {
+                            status: Some("PUBLISHED".to_string()),
+                            ..AiotFirmwareArtifactUpdatePayload::default()
+                        },
+                    )
+                    .expect("publish artifact");
+                published_id = updated.artifact_id;
+            }
+        }
+
+        let page = repository
+            .list_published_artifacts_page(
+                &association,
+                OffsetListPageParams::parse(Some(1), Some(1)),
+            )
+            .expect("published firmware page");
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].artifact_id, published_id);
+    }
+
+    #[test]
+    fn persisted_rollout_streams_multiple_bounded_insert_batches() {
+        let (store, _sqlite) = persisted_firmware_repository();
+        let repository = AiotFirmwareRepositoryHandle::from_entity_store(Arc::clone(&store));
+        let association = AiotStorageAssociation::tenant_org(100001, 7);
+        let artifact_id = seed_firmware_artifact(&repository, &association);
+        let targets = target_device_ids(130);
+
+        let rollout = repository
+            .create_rollout(association.clone(), rollout_payload(artifact_id), &targets)
+            .expect("create persisted rollout");
+
+        assert_eq!(rollout.rollout_id, "firmware-rollout-0001");
+        let deployments = list_persisted_entities(&store, &association, ENTITY_FIRMWARE_DEPLOYMENT);
+        assert_eq!(deployments.len(), targets.len());
+        assert_eq!(deployments[0].entity_key, "firmware-deployment-0001");
+        assert_eq!(deployments[129].entity_key, "firmware-deployment-0130");
+        let payload: serde_json::Value =
+            serde_json::from_str(&deployments[129].payload_json).expect("valid deployment payload");
+        assert_eq!(payload["deviceId"], "device-0129");
+        assert_eq!(payload["rolloutId"], "firmware-rollout-0001");
+        assert_eq!(payload["force"], 2);
+    }
+
+    #[test]
+    fn persisted_rollout_failure_rolls_back_rows_and_ordinal_ranges() {
+        let (store, sqlite) = persisted_firmware_repository();
+        let repository = AiotFirmwareRepositoryHandle::from_entity_store(Arc::clone(&store));
+        let association = AiotStorageAssociation::tenant_org(100001, 8);
+        let artifact_id = seed_firmware_artifact(&repository, &association);
+        sqlite
+            .execute_batch_sql(
+                "CREATE TRIGGER fail_firmware_deployment_insert
+                 BEFORE INSERT ON iot_admin_entity
+                 WHEN NEW.entity_kind = 'firmware_deployment'
+                  AND NEW.entity_key = 'firmware-deployment-0065'
+                 BEGIN SELECT RAISE(ABORT, 'forced deployment insert failure'); END",
+            )
+            .expect("install deployment failure trigger");
+
+        let error = repository
+            .create_rollout(
+                association.clone(),
+                rollout_payload(artifact_id.clone()),
+                &target_device_ids(65),
+            )
+            .expect_err("deployment insert must fail");
+        assert_eq!(error, AiotFirmwareRepositoryError::StorageFailure);
+        assert!(
+            list_persisted_entities(&store, &association, ENTITY_FIRMWARE_ROLLOUT).is_empty()
+        );
+        assert!(
+            list_persisted_entities(&store, &association, ENTITY_FIRMWARE_DEPLOYMENT).is_empty()
+        );
+
+        sqlite
+            .execute_batch_sql("DROP TRIGGER fail_firmware_deployment_insert")
+            .expect("remove deployment failure trigger");
+        let rollout = repository
+            .create_rollout(
+                association.clone(),
+                rollout_payload(artifact_id),
+                &target_device_ids(65),
+            )
+            .expect("retry after rollback");
+        assert_eq!(rollout.rollout_id, "firmware-rollout-0001");
+        let deployments = list_persisted_entities(&store, &association, ENTITY_FIRMWARE_DEPLOYMENT);
+        assert_eq!(deployments.len(), 65);
+        assert_eq!(deployments[0].entity_key, "firmware-deployment-0001");
+        assert_eq!(deployments[64].entity_key, "firmware-deployment-0065");
+    }
+
+    #[test]
+    fn concurrent_persisted_rollouts_allocate_unique_ordinal_ranges() {
+        let (store, _sqlite) = persisted_firmware_repository();
+        let repository = AiotFirmwareRepositoryHandle::from_entity_store(Arc::clone(&store));
+        let association = AiotStorageAssociation::tenant_org(100001, 9);
+        let artifact_id = seed_firmware_artifact(&repository, &association);
+        let targets = target_device_ids(70);
+
+        let mut rollout_ids = std::thread::scope(|scope| {
+            let handles = (0..2)
+                .map(|_| {
+                    let repository = repository.clone();
+                    let association = association.clone();
+                    let artifact_id = artifact_id.clone();
+                    let targets = targets.clone();
+                    scope.spawn(move || {
+                        repository
+                            .create_rollout(association, rollout_payload(artifact_id), &targets)
+                            .expect("concurrent rollout")
+                            .rollout_id
+                    })
+                })
+                .collect::<Vec<_>>();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("rollout thread"))
+                .collect::<Vec<_>>()
+        });
+
+        rollout_ids.sort();
+        assert_eq!(
+            rollout_ids,
+            vec![
+                "firmware-rollout-0001".to_string(),
+                "firmware-rollout-0002".to_string()
+            ]
+        );
+        let deployments = list_persisted_entities(&store, &association, ENTITY_FIRMWARE_DEPLOYMENT);
+        assert_eq!(deployments.len(), 140);
+        let unique_keys = deployments
+            .iter()
+            .map(|entity| entity.entity_key.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(unique_keys.len(), 140);
+    }
 }

@@ -84,6 +84,16 @@ function settingsFor(
   };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, reject, resolve };
+}
+
 function historyFor(revision = "1"): SdkworkAdminSettingsHistoryEntry {
   return {
     action: "update",
@@ -131,7 +141,13 @@ function createService(): SdkworkAdminService {
       pageSize: 50,
       total: DEVICES.length,
     })),
-    listSettingsHistory: vi.fn(async () => ({ items: [historyFor()], total: 1 })),
+    listSettingsHistory: vi.fn(async () => ({
+      hasMore: false,
+      items: [historyFor()],
+      page: 1,
+      pageSize: 20,
+      total: 1,
+    })),
     resetDeviceSettings: vi.fn(async () => undefined),
     rollbackDeviceSettings: vi.fn(async (deviceId, input) =>
       settingsFor(deviceId, { "audio.volume": 30 }, String(Number(input.targetRevision) + 1)),
@@ -195,6 +211,80 @@ describe("sdkwork-aiot-pc-console-admin controller", () => {
     );
     expect(invalid).toBe(false);
     expect(controller.getState().hardwareToolError).toContain("JSON object");
+  });
+
+  it("clears the previous device context when a filter changes the selection", async () => {
+    const service = createService();
+    const controller = createSdkworkAdminController({ service });
+    await controller.bootstrap();
+    controller.setOverride("audio.volume", 25);
+    controller.toggleBulkSelection("device-a");
+
+    controller.setSearch("bedroom");
+
+    expect(controller.getState().selectedDeviceId).toBe("device-b");
+    expect(controller.getState().settings).toBeNull();
+    expect(controller.getState().draftOverrides).toEqual({});
+    expect(controller.getState().history).toEqual([]);
+    expect(controller.getState().hardwareTools).toBeNull();
+    expect(controller.getState().bulkResult).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(controller.getState().settings?.deviceId).toBe("device-b");
+      expect(controller.getState().hardwareTools?.deviceId).toBe("device-b");
+    });
+    expect(service.getDeviceSettings).toHaveBeenLastCalledWith("device-b");
+    expect(service.listSettingsHistory).toHaveBeenLastCalledWith("device-b", {
+      page: 1,
+      pageSize: 20,
+    });
+    expect(service.listHardwareTools).toHaveBeenLastCalledWith("device-b");
+  });
+
+  it("ignores a filtered device response after the selection changes again", async () => {
+    const service = createService();
+    const filtered = deferred<SdkworkAdminDeviceSettings>();
+    vi.mocked(service.getDeviceSettings)
+      .mockResolvedValueOnce(settingsFor("device-a"))
+      .mockReturnValueOnce(filtered.promise)
+      .mockResolvedValue(settingsFor("device-a", { "audio.volume": 35 }, "7"));
+    const controller = createSdkworkAdminController({ service });
+    await controller.bootstrap();
+
+    controller.setSearch("bedroom");
+    controller.setSearch("");
+    controller.setHealthFilter("healthy");
+    await vi.waitFor(() => {
+      expect(controller.getState().settings?.revision).toBe("7");
+    });
+    filtered.resolve(settingsFor("device-b", { "audio.volume": 80 }, "9"));
+    await filtered.promise;
+
+    expect(controller.getState().selectedDeviceId).toBe("device-a");
+    expect(controller.getState().settings?.deviceId).toBe("device-a");
+    expect(controller.getState().settings?.revision).toBe("7");
+    expect(controller.getState().draftOverrides).toEqual({ "audio.volume": 35 });
+  });
+
+  it("rejects mutations when loaded settings belong to another device", async () => {
+    const service = createService();
+    const controller = createSdkworkAdminController({
+      initialState: {
+        bulkSelection: ["device-b"],
+        devices: DEVICES,
+        selectedDeviceId: "device-b",
+        settings: settingsFor("device-a"),
+      },
+      service,
+    });
+
+    expect(await controller.save()).toBe(false);
+    expect(await controller.resetToDefaults()).toBe(false);
+    expect(await controller.rollbackSettings("1")).toBe(false);
+    expect(await controller.applyBulkToSelection()).toBe(false);
+    expect(service.saveDeviceSettings).not.toHaveBeenCalled();
+    expect(service.resetDeviceSettings).not.toHaveBeenCalled();
+    expect(service.rollbackDeviceSettings).not.toHaveBeenCalled();
+    expect(service.bulkApplySettings).not.toHaveBeenCalled();
   });
 
   it("filters devices by search and health and selects another device", async () => {
@@ -341,8 +431,8 @@ describe("sdkwork-aiot-pc-console-admin controller", () => {
     expect(applied).toBe(true);
     expect(service.bulkApplySettings).toHaveBeenCalledWith({
       items: [
-        { deviceId: "device-a", overrides: { "audio.volume": 45 } },
-        { deviceId: "device-b", overrides: { "audio.volume": 45 } },
+        { deviceId: "device-a", expectedRevision: "0", overrides: { "audio.volume": 45 } },
+        { deviceId: "device-b", expectedRevision: "0", overrides: { "audio.volume": 45 } },
       ],
     });
     expect(controller.getState().bulkResult?.items).toHaveLength(2);
@@ -355,4 +445,87 @@ describe("sdkwork-aiot-pc-console-admin controller", () => {
     expect(controller.getState().bulkSelection).toEqual([]);
     expect(controller.getState().bulkResult).toBeUndefined();
   });
+
+  it("loads the next device and history pages without replacing loaded entries", async () => {
+    const service = createService();
+    const extraDevice = { ...DEVICES[0], deviceId: "device-c", displayName: "Office Speaker" };
+    vi.mocked(service.listDevices)
+      .mockResolvedValueOnce({ hasMore: true, items: DEVICES, page: 1, pageSize: 50 })
+      .mockResolvedValueOnce({ hasMore: false, items: [extraDevice], page: 2, pageSize: 50 });
+    vi.mocked(service.listSettingsHistory)
+      .mockResolvedValueOnce({ hasMore: true, items: [historyFor("2")], page: 1, pageSize: 20 })
+      .mockResolvedValueOnce({ hasMore: false, items: [historyFor("1")], page: 2, pageSize: 20 });
+    const controller = createSdkworkAdminController({ service });
+    await controller.bootstrap();
+
+    await controller.loadMoreDevices();
+    await controller.loadMoreSettingsHistory();
+
+    expect(service.listDevices).toHaveBeenLastCalledWith({ page: 2, pageSize: 50 });
+    expect(controller.getState().devices.map((device) => device.deviceId)).toEqual([
+      "device-a", "device-b", "device-c",
+    ]);
+    expect(controller.getState().hasMoreDevices).toBe(false);
+    expect(service.listSettingsHistory).toHaveBeenLastCalledWith("device-a", {
+      page: 2,
+      pageSize: 20,
+    });
+    expect(controller.getState().history.map((entry) => entry.revision)).toEqual(["2", "1"]);
+    expect(controller.getState().hasMoreHistory).toBe(false);
+  });
+
+  it("ignores settings from a device selected after the request started", async () => {
+    const service = createService();
+    const first = deferred<SdkworkAdminDeviceSettings>();
+    vi.mocked(service.getDeviceSettings)
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue(settingsFor("device-b", { "audio.volume": 20 }, "4"));
+    const controller = createSdkworkAdminController({ initialState: { devices: DEVICES }, service });
+    const selectingFirst = controller.selectDevice("device-a");
+    const selectingSecond = controller.selectDevice("device-b");
+    await selectingSecond;
+    first.resolve(settingsFor("device-a", { "audio.volume": 80 }, "9"));
+    await selectingFirst;
+
+    expect(controller.getState().selectedDeviceId).toBe("device-b");
+    expect(controller.getState().settings?.revision).toBe("4");
+    expect(controller.getState().draftOverrides).toEqual({ "audio.volume": 20 });
+  });
+
+  it.each(["save", "reset", "rollback"] as const)(
+    "ignores a stale %s response after selecting another device",
+    async (operation) => {
+      const service = createService();
+      const controller = createSdkworkAdminController({ service });
+      await controller.bootstrap();
+      const stale = deferred<SdkworkAdminDeviceSettings>();
+      const staleReset = deferred<void>();
+      if (operation === "save") {
+        vi.mocked(service.saveDeviceSettings).mockReturnValueOnce(stale.promise);
+      } else if (operation === "reset") {
+        vi.mocked(service.resetDeviceSettings).mockReturnValueOnce(staleReset.promise);
+      } else {
+        vi.mocked(service.rollbackDeviceSettings).mockReturnValueOnce(stale.promise);
+      }
+
+      const pending = operation === "save"
+        ? controller.save()
+        : operation === "reset"
+          ? controller.resetToDefaults()
+          : controller.rollbackSettings("1");
+      await controller.selectDevice("device-b");
+      if (operation === "reset") {
+        staleReset.resolve();
+      } else {
+        stale.resolve(settingsFor("device-a", {}, "99"));
+      }
+      expect(await pending).toBe(false);
+
+      expect(controller.getState().selectedDeviceId).toBe("device-b");
+      expect(controller.getState().settings?.deviceId).toBe("device-b");
+      expect(controller.getState().settings?.revision).toBe("0");
+      expect(controller.getState().notice).toBeUndefined();
+      expect(controller.getState().isSaving).toBe(false);
+    },
+  );
 });

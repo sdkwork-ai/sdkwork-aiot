@@ -1,7 +1,12 @@
 use serde::Deserialize;
 use serde_json::Value;
+use std::io::Read;
+use std::time::Duration;
 
 use crate::config::INTERNAL_RUNTIME_MOUNT_PREFIX;
+
+const KERNEL_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_KERNEL_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct KernelRuntimeClient {
@@ -31,6 +36,7 @@ impl KernelRuntimeClient {
         }
         let url = self.runtime_url("/sessions");
         let response = ureq::post(&url)
+            .timeout(KERNEL_HTTP_TIMEOUT)
             .set("Content-Type", "application/json")
             .send_string(
                 &serde_json::to_string(&serde_json::json!({
@@ -46,9 +52,7 @@ impl KernelRuntimeClient {
                 response.status()
             ));
         }
-        let body = response
-            .into_string()
-            .map_err(|error| format!("kernel session create body read failed: {error}"))?;
+        let body = read_response_body(response, "kernel session create")?;
         let session: InternalSessionResponse = serde_json::from_str(&body)
             .map_err(|error| format!("kernel session create parse failed: {error}"))?;
         session_map.put_kernel_session(xiaozhi_session_id, session.session_id.clone());
@@ -62,6 +66,7 @@ impl KernelRuntimeClient {
     ) -> Result<String, String> {
         let url = self.runtime_url(&format!("/sessions/{kernel_session_id}/messages"));
         let response = ureq::post(&url)
+            .timeout(KERNEL_HTTP_TIMEOUT)
             .set("Content-Type", "application/json")
             .send_string(
                 &serde_json::to_string(&serde_json::json!({ "content": content }))
@@ -74,15 +79,14 @@ impl KernelRuntimeClient {
                 response.status()
             ));
         }
-        let body = response
-            .into_string()
-            .map_err(|error| format!("kernel message send body read failed: {error}"))?;
+        let body = read_response_body(response, "kernel message send")?;
         extract_assistant_reply(&body)
     }
 
     pub fn list_tools(&self, kernel_session_id: &str) -> Result<Vec<KernelToolDescriptor>, String> {
         let url = self.runtime_url(&format!("/sessions/{kernel_session_id}/tools"));
         let response = ureq::get(&url)
+            .timeout(KERNEL_HTTP_TIMEOUT)
             .call()
             .map_err(|error| format!("kernel tools list failed: {error}"))?;
         if !(200..300).contains(&response.status()) {
@@ -91,9 +95,7 @@ impl KernelRuntimeClient {
                 response.status()
             ));
         }
-        let body = response
-            .into_string()
-            .map_err(|error| format!("kernel tools list body read failed: {error}"))?;
+        let body = read_response_body(response, "kernel tools list")?;
         let payload: ToolListResponse = serde_json::from_str(&body)
             .map_err(|error| format!("kernel tools list parse failed: {error}"))?;
         Ok(payload
@@ -113,6 +115,7 @@ impl KernelRuntimeClient {
             "/sessions/{kernel_session_id}/tools/{tool_name}/execute"
         ));
         let response = ureq::post(&url)
+            .timeout(KERNEL_HTTP_TIMEOUT)
             .set("Content-Type", "application/json")
             .send_string(
                 &serde_json::to_string(&serde_json::json!({ "input": input }))
@@ -125,9 +128,7 @@ impl KernelRuntimeClient {
                 response.status()
             ));
         }
-        let body = response
-            .into_string()
-            .map_err(|error| format!("kernel tool execute body read failed: {error}"))?;
+        let body = read_response_body(response, "kernel tool execute")?;
         extract_tool_result_text(&body)
     }
 }
@@ -181,6 +182,20 @@ struct InternalSessionResponse {
 struct ToolListResponse {
     #[serde(default)]
     items: Vec<Value>,
+}
+
+fn read_response_body(response: ureq::Response, operation: &str) -> Result<String, String> {
+    let mut reader = response.into_reader().take(MAX_KERNEL_RESPONSE_BYTES + 1);
+    let mut body = String::new();
+    reader
+        .read_to_string(&mut body)
+        .map_err(|error| format!("{operation} body read failed: {error}"))?;
+    if body.len() as u64 > MAX_KERNEL_RESPONSE_BYTES {
+        return Err(format!(
+            "{operation} response exceeded {MAX_KERNEL_RESPONSE_BYTES} bytes"
+        ));
+    }
+    Ok(body)
 }
 
 fn extract_assistant_reply(body: &str) -> Result<String, String> {

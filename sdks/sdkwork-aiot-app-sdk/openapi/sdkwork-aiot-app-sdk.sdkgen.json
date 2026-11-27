@@ -8,7 +8,7 @@
   "apiVersion": "0.1.0",
   "standardProfile": "sdkwork-v3",
   "authoritySpec": "../../apis/app-api/iot/sdkwork-aiot-app-api.openapi.json",
-  "generationInputSpec": "../../apis/app-api/iot/sdkwork-aiot-app-api.openapi.json",
+  "generationInputSpec": "../../_generated-inputs/sdkwork-aiot-app-api.sdkgen.json",
   "outputPackage": "sdkwork-aiot-app-sdk-typescript",
   "packageName": "@sdkwork/aiot-app-sdk",
   "apiPrefix": "/app/v3/api",

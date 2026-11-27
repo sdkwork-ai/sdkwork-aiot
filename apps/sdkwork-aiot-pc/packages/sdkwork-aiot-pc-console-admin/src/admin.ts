@@ -116,7 +116,10 @@ export interface SdkworkAdminBulkResult {
 }
 
 export interface SdkworkAdminSettingsHistoryPage {
+  hasMore: boolean;
   items: SdkworkAdminSettingsHistoryEntry[];
+  page: number;
+  pageSize: number;
   total?: number;
 }
 
@@ -663,8 +666,12 @@ export function mapSettingsHistoryPage(value: unknown): SdkworkAdminSettingsHist
       })
     : [];
   const pageInfo = readJsonRecord(record.pageInfo);
+  const pageSize = typeof pageInfo.pageSize === "number" ? pageInfo.pageSize : items.length;
   return {
+    hasMore: pageInfo.hasMore === true,
     items,
+    page: typeof pageInfo.page === "number" ? pageInfo.page : 1,
+    pageSize,
     ...(typeof pageInfo.total === "number" ? { total: pageInfo.total } : {}),
   };
 }

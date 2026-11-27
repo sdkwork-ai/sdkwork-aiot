@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use sdkwork_aiot_storage::{AiotOffsetListResult, AiotStorageAssociation, OffsetListPageParams};
 use sqlx::Row;
@@ -666,9 +665,18 @@ fn generate_device_secret(_device_id: &str, _sequence: i64) -> String {
 }
 
 fn current_rfc3339_timestamp() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|value| value.as_secs())
-        .unwrap_or(0);
-    format!("{seconds}")
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::current_rfc3339_timestamp;
+
+    #[test]
+    fn credential_timestamp_is_postgres_parseable_utc() {
+        let timestamp = current_rfc3339_timestamp();
+        let parsed = chrono::DateTime::parse_from_rfc3339(&timestamp).expect("RFC3339 timestamp");
+        assert_eq!(parsed.offset().local_minus_utc(), 0);
+        assert!(timestamp.ends_with('Z'));
+    }
 }

@@ -147,7 +147,19 @@ for (const [profileId, profilePath] of Object.entries(spec.profileFiles ?? {})) 
   const profileEnv = readText(profilePath);
   assert.match(profileEnv, /SDKWORK_AIOT_PROFILE_ID=/u, `${profilePath} must set SDKWORK_AIOT_PROFILE_ID`);
   assert.match(profileEnv, /SDKWORK_AIOT_EDGE_DEVICE_INGRESS_HTTP_URL=/u, `${profilePath} must set edge ingress HTTP URL`);
-  assert.match(profileEnv, /VITE_SDKWORK_AIOT_PLATFORM_API_GATEWAY_HTTP_URL=/u, `${profilePath} must set client platform gateway URL`);
+  if (profileId.startsWith('standalone.')) {
+    assert.doesNotMatch(
+      profileEnv,
+      /(?:VITE_)?SDKWORK_AIOT_PLATFORM_API_GATEWAY_HTTP_URL=/u,
+      `${profilePath} must not resolve a platform gateway URL`,
+    );
+  } else {
+    assert.match(
+      profileEnv,
+      /VITE_SDKWORK_AIOT_PLATFORM_API_GATEWAY_HTTP_URL=/u,
+      `${profilePath} must set client platform gateway URL`,
+    );
+  }
 }
 
 const profileDir = path.join(repoRoot, 'etc/topology');

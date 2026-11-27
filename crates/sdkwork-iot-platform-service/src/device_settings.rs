@@ -10,8 +10,13 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use sdkwork_aiot_storage::AiotStorageAssociation;
-use sdkwork_aiot_storage_sqlx::PersistedEntityRepository;
+use sdkwork_aiot_storage::{
+    paginate_vec, AiotOffsetListResult, AiotStorageAssociation, AiotTwinPropertyUpsertCommand,
+    OffsetListPageParams, MAX_LIST_PAGE_SIZE,
+};
+use sdkwork_aiot_storage_sqlx::{
+    PersistedEntityDeletion, PersistedEntityError, PersistedEntityRecord, PersistedEntityRepository,
+};
 use sdkwork_iot_device_service::{
     resolve_device_settings, DeviceSettingDefinition, DeviceSettingKind, DeviceSettingOption,
     DeviceSettingViolation, DeviceSettingsResolution,
@@ -101,11 +106,10 @@ pub(crate) enum AiotDeviceSettingsRepositoryError {
 
 /// In-memory or persisted storage of device settings overrides.
 ///
-/// Writes are serialized inside one process by the repository write guard so the
-/// revision check and the write form one critical section. Cross-process
-/// deployments rely on the admin entity store being single-writer per tenant or
-/// on a future row-version compare-and-set; the revision guard is therefore
-/// authoritative for concurrent operators served by the same process.
+/// In-memory writes are serialized by the repository write guard. Persisted
+/// writes use database compare-and-swap on the stored payload revision, so the
+/// guard is not authoritative across processes. Settings and their history are
+/// committed in one entity-store transaction.
 #[derive(Clone, Default)]
 pub struct AiotDeviceSettingsRepositoryHandle {
     memory: Arc<Mutex<BTreeMap<String, AiotDeviceSettingsRecord>>>,
@@ -128,6 +132,10 @@ impl AiotDeviceSettingsRepositoryHandle {
             store: Some(store),
             write_guard: Arc::new(Mutex::new(())),
         }
+    }
+
+    pub(crate) const fn is_in_memory(&self) -> bool {
+        self.store.is_none()
     }
 
     pub(crate) fn get(
@@ -157,6 +165,7 @@ impl AiotDeviceSettingsRepositoryHandle {
     /// caller expected a different revision, and
     /// [`AiotDeviceSettingsRepositoryError::StorageFailure`] when persistence
     /// fails.
+    #[cfg(test)]
     pub(crate) fn replace_overrides(
         &self,
         association: &AiotStorageAssociation,
@@ -166,6 +175,110 @@ impl AiotDeviceSettingsRepositoryHandle {
         updated_at: &str,
         updated_by: Option<&str>,
     ) -> Result<AiotDeviceSettingsRecord, AiotDeviceSettingsRepositoryError> {
+        self.replace_overrides_inner(
+            association,
+            device_id,
+            expected_revision,
+            overrides,
+            updated_at,
+            updated_by,
+            None,
+            |_| Vec::new(),
+        )
+    }
+
+    /// Replaces overrides and appends the corresponding history entry as one
+    /// atomic entity-store operation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AiotDeviceSettingsRepositoryError::RevisionConflict`] when the
+    /// expected revision is stale. A history insertion failure rolls back the
+    /// settings update and returns [`AiotDeviceSettingsRepositoryError::StorageFailure`].
+    pub(crate) fn replace_overrides_with_history_and_twin<T>(
+        &self,
+        association: &AiotStorageAssociation,
+        device_id: &str,
+        expected_revision: Option<i64>,
+        overrides: BTreeMap<String, Value>,
+        updated_at: &str,
+        updated_by: Option<&str>,
+        history_entry: &AiotDeviceSettingsHistoryEntry,
+        twin_properties_for_revision: T,
+    ) -> Result<AiotDeviceSettingsRecord, AiotDeviceSettingsRepositoryError>
+    where
+        T: Fn(i64) -> Vec<AiotTwinPropertyUpsertCommand> + Send + Sync + 'static,
+    {
+        self.replace_overrides_inner(
+            association,
+            device_id,
+            expected_revision,
+            overrides,
+            updated_at,
+            updated_by,
+            Some(history_entry),
+            twin_properties_for_revision,
+        )
+    }
+
+    fn replace_overrides_inner<T>(
+        &self,
+        association: &AiotStorageAssociation,
+        device_id: &str,
+        expected_revision: Option<i64>,
+        overrides: BTreeMap<String, Value>,
+        updated_at: &str,
+        updated_by: Option<&str>,
+        history_entry: Option<&AiotDeviceSettingsHistoryEntry>,
+        twin_properties_for_revision: T,
+    ) -> Result<AiotDeviceSettingsRecord, AiotDeviceSettingsRepositoryError>
+    where
+        T: Fn(i64) -> Vec<AiotTwinPropertyUpsertCommand> + Send + Sync + 'static,
+    {
+        if let Some(store) = &self.store {
+            let mut record = AiotDeviceSettingsRecord {
+                device_id: device_id.to_string(),
+                revision: 1,
+                overrides,
+                updated_at: Some(updated_at.to_string()),
+                updated_by: updated_by.map(str::to_string),
+            };
+            let base_record = record.clone();
+            let base_history_entry = history_entry.cloned();
+            record.revision = store
+                .compare_and_swap_entity_with_twin_properties(
+                    association,
+                    ENTITY_DEVICE_SETTINGS,
+                    device_id,
+                    expected_revision,
+                    move |revision| {
+                        let mut next = base_record.clone();
+                        next.revision = revision;
+                        record_json(&next)
+                    },
+                    move |revision| {
+                        base_history_entry
+                            .as_ref()
+                            .map(|entry| {
+                                let mut entry = entry.clone();
+                                entry.revision = revision;
+                                vec![PersistedEntityRecord {
+                                    entity_kind: ENTITY_DEVICE_SETTINGS_HISTORY.to_string(),
+                                    entity_key: history_entity_key(
+                                        &entry.device_id,
+                                        entry.revision,
+                                    ),
+                                    payload_json: history_entry_json(&entry),
+                                }]
+                            })
+                            .unwrap_or_default()
+                    },
+                    twin_properties_for_revision,
+                )
+                .map_err(map_persisted_entity_error)?;
+            return Ok(record);
+        }
+
         let _write_guard = self
             .write_guard
             .lock()
@@ -187,65 +300,89 @@ impl AiotDeviceSettingsRepositoryHandle {
             updated_by: updated_by.map(str::to_string),
         };
 
-        if let Some(store) = &self.store {
-            store
-                .upsert_entity(
-                    association,
-                    ENTITY_DEVICE_SETTINGS,
-                    device_id,
-                    &record_json(&record),
-                )
-                .map_err(|_| AiotDeviceSettingsRepositoryError::StorageFailure)?;
-            return Ok(record);
-        }
-
         self.memory
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(scoped_key(association, device_id), record.clone());
+        if let Some(entry) = history_entry {
+            let mut entry = entry.clone();
+            entry.revision = record.revision;
+            self.history
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(
+                    history_memory_key(association, &entry.device_id, entry.revision),
+                    entry,
+                );
+        }
         Ok(record)
     }
 
-    /// Appends one settings revision to the device history.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AiotDeviceSettingsRepositoryError::StorageFailure`] when the
-    /// backing store cannot persist the entry.
-    pub(crate) fn append_history(
+    /// Lists one database page of settings revisions, newest first.
+    pub(crate) fn list_history_page(
         &self,
         association: &AiotStorageAssociation,
-        entry: &AiotDeviceSettingsHistoryEntry,
-    ) -> Result<(), AiotDeviceSettingsRepositoryError> {
+        device_id: &str,
+        params: OffsetListPageParams,
+    ) -> Result<
+        AiotOffsetListResult<AiotDeviceSettingsHistoryEntry>,
+        AiotDeviceSettingsRepositoryError,
+    > {
         if let Some(store) = &self.store {
-            return store
-                .upsert_entity(
+            let page = store
+                .list_entities_by_key_prefix_page(
                     association,
                     ENTITY_DEVICE_SETTINGS_HISTORY,
-                    &history_entity_key(&entry.device_id, entry.revision),
-                    &history_entry_json(entry),
+                    &history_entity_prefix(device_id),
+                    params,
                 )
-                .map_err(|_| AiotDeviceSettingsRepositoryError::StorageFailure);
+                .map_err(|_| AiotDeviceSettingsRepositoryError::StorageFailure)?;
+            let items = page
+                .items
+                .into_iter()
+                .map(|entity| {
+                    parse_history_entry(&entity.payload_json)
+                        .filter(|entry| entry.device_id == device_id)
+                        .ok_or(AiotDeviceSettingsRepositoryError::StorageFailure)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(AiotOffsetListResult {
+                items,
+                total: page.total,
+            });
         }
-        self.history
+
+        let prefix = history_memory_prefix(association, device_id);
+        let mut entries = self
+            .history
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                history_memory_key(association, &entry.device_id, entry.revision),
-                entry.clone(),
-            );
-        Ok(())
+            .iter()
+            .filter(|(key, _)| key.starts_with(&prefix))
+            .map(|(_, entry)| entry.clone())
+            .collect::<Vec<_>>();
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.revision));
+        Ok(paginate_vec(entries, params))
     }
 
     /// Lists the settings revisions of one device, newest first.
+    #[cfg(test)]
     pub(crate) fn list_history(
         &self,
         association: &AiotStorageAssociation,
         device_id: &str,
     ) -> Vec<AiotDeviceSettingsHistoryEntry> {
         let mut entries = if let Some(store) = &self.store {
-            store
-                .list_entities(association, ENTITY_DEVICE_SETTINGS_HISTORY)
+            let page = store
+                .list_entities_by_key_prefix_page(
+                    association,
+                    ENTITY_DEVICE_SETTINGS_HISTORY,
+                    &history_entity_prefix(device_id),
+                    OffsetListPageParams::parse(Some(1), Some(i64::from(MAX_LIST_PAGE_SIZE))),
+                )
+                .expect("persisted history page");
+            assert!(page.total <= i64::from(MAX_LIST_PAGE_SIZE));
+            page.items
                 .into_iter()
                 .filter_map(|entity| parse_history_entry(&entity.payload_json))
                 .filter(|entry| entry.device_id == device_id)
@@ -303,32 +440,34 @@ impl AiotDeviceSettingsRepositoryHandle {
         association: &AiotStorageAssociation,
         device_id: &str,
     ) -> Result<(), AiotDeviceSettingsRepositoryError> {
+        if let Some(store) = &self.store {
+            store
+                .delete_entities(
+                    association,
+                    &[
+                        PersistedEntityDeletion::KeyPrefix {
+                            entity_kind: ENTITY_DEVICE_SETTINGS_HISTORY.to_string(),
+                            key_prefix: history_entity_prefix(device_id),
+                        },
+                        PersistedEntityDeletion::ExactKey {
+                            entity_kind: ENTITY_DEVICE_SETTINGS.to_string(),
+                            entity_key: device_id.to_string(),
+                        },
+                    ],
+                )
+                .map_err(|_| AiotDeviceSettingsRepositoryError::StorageFailure)?;
+            return Ok(());
+        }
         let _write_guard = self
             .write_guard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(store) = &self.store {
-            store
-                .delete_entity(association, ENTITY_DEVICE_SETTINGS, device_id)
-                .map_err(|_| AiotDeviceSettingsRepositoryError::StorageFailure)?;
-            for entry in self.list_history(association, device_id) {
-                let _ = store.delete_entity(
-                    association,
-                    ENTITY_DEVICE_SETTINGS_HISTORY,
-                    &history_entity_key(device_id, entry.revision),
-                );
-            }
-            return Ok(());
-        }
         {
             let mut history = self
                 .history
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let prefix = format!(
-                "{}:{}:{}:",
-                association.tenant_id, association.organization_id, device_id
-            );
+            let prefix = history_memory_prefix(association, device_id);
             history.retain(|key, _| !key.starts_with(&prefix));
         }
         self.memory
@@ -336,6 +475,17 @@ impl AiotDeviceSettingsRepositoryHandle {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&scoped_key(association, device_id));
         Ok(())
+    }
+}
+
+fn map_persisted_entity_error(error: PersistedEntityError) -> AiotDeviceSettingsRepositoryError {
+    match error {
+        PersistedEntityError::RevisionConflict { expected, actual } => {
+            AiotDeviceSettingsRepositoryError::RevisionConflict { expected, actual }
+        }
+        PersistedEntityError::PersistenceFailure
+        | PersistedEntityError::NotFound
+        | PersistedEntityError::Duplicate => AiotDeviceSettingsRepositoryError::StorageFailure,
     }
 }
 
@@ -397,6 +547,17 @@ fn parse_record(payload_json: &str) -> Option<AiotDeviceSettingsRecord> {
             .and_then(Value::as_str)
             .map(str::to_string),
     })
+}
+
+fn history_memory_prefix(association: &AiotStorageAssociation, device_id: &str) -> String {
+    format!(
+        "{}:{}:{}:",
+        association.tenant_id, association.organization_id, device_id
+    )
+}
+
+fn history_entity_prefix(device_id: &str) -> String {
+    format!("{device_id}:")
 }
 
 fn history_memory_key(
@@ -891,5 +1052,89 @@ mod tests {
             Some(&json!("hi"))
         );
         assert_eq!(record.updated_by.as_deref(), Some("5"));
+    }
+
+    #[test]
+    fn persisted_repository_commits_settings_and_history_together() {
+        let store = Arc::new(PersistedEntityRepository::new_in_memory().expect("entity store"));
+        let repository = AiotDeviceSettingsRepositoryHandle::from_entity_store(store);
+        let association = AiotStorageAssociation::tenant_org(8, 0);
+        let mut overrides = BTreeMap::new();
+        overrides.insert("audio.volume".to_string(), json!(30));
+        let history = AiotDeviceSettingsHistoryEntry {
+            device_id: "dev-1".to_string(),
+            revision: 0,
+            overrides: overrides.clone(),
+            changed_keys: vec!["audio.volume".to_string()],
+            action: AiotDeviceSettingsChangeAction::Update,
+            updated_at: "t1".to_string(),
+            updated_by: Some("5".to_string()),
+        };
+        let record = repository
+            .replace_overrides_with_history_and_twin(
+                &association,
+                "dev-1",
+                Some(0),
+                overrides,
+                "t1",
+                Some("5"),
+                &history,
+                |_| Vec::new(),
+            )
+            .expect("atomic write");
+        assert_eq!(record.revision, 1);
+        let entries = repository.list_history(&association, "dev-1");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].revision, record.revision);
+    }
+
+    #[test]
+    fn persisted_repository_rolls_back_settings_when_history_fails() {
+        let store = Arc::new(PersistedEntityRepository::new_in_memory().expect("entity store"));
+        let association = AiotStorageAssociation::tenant_org(9, 0);
+        store
+            .upsert_entity(
+                &association,
+                ENTITY_DEVICE_SETTINGS_HISTORY,
+                &history_entity_key("dev-1", 1),
+                &history_entry_json(&AiotDeviceSettingsHistoryEntry {
+                    device_id: "dev-1".to_string(),
+                    revision: 1,
+                    overrides: BTreeMap::new(),
+                    changed_keys: Vec::new(),
+                    action: AiotDeviceSettingsChangeAction::Update,
+                    updated_at: "existing".to_string(),
+                    updated_by: None,
+                }),
+            )
+            .expect("seed conflicting history");
+        let repository = AiotDeviceSettingsRepositoryHandle::from_entity_store(store);
+        let history = AiotDeviceSettingsHistoryEntry {
+            device_id: "dev-1".to_string(),
+            revision: 0,
+            overrides: BTreeMap::new(),
+            changed_keys: Vec::new(),
+            action: AiotDeviceSettingsChangeAction::Reset,
+            updated_at: "t1".to_string(),
+            updated_by: None,
+        };
+        let result = repository.replace_overrides_with_history_and_twin(
+            &association,
+            "dev-1",
+            Some(0),
+            BTreeMap::new(),
+            "t1",
+            None,
+            &history,
+            |_| Vec::new(),
+        );
+        assert_eq!(
+            result,
+            Err(AiotDeviceSettingsRepositoryError::StorageFailure)
+        );
+        assert_eq!(repository.get(&association, "dev-1").revision, 0);
+        let entries = repository.list_history(&association, "dev-1");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].updated_at, "existing");
     }
 }

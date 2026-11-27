@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::active_ws_sessions::push_ws_command_replies;
+use crate::active_ws_sessions::{push_ws_command_replies, WsCommandEnqueueError};
 use crate::xiaozhi_mcp_catalog::next_request_id;
 use crate::WebSocketSessionReply;
 
@@ -149,9 +149,16 @@ pub fn invoke_tool(
         "payload": payload,
     })
     .to_string();
-    if !push_ws_command_replies(device_id, vec![WebSocketSessionReply::Text(frame)]) {
-        remove_pending(&key);
-        return Err(XiaozhiToolInvokeError::Offline);
+    match push_ws_command_replies(device_id, vec![WebSocketSessionReply::Text(frame)]) {
+        Ok(()) => {}
+        Err(WsCommandEnqueueError::QueueFull) => {
+            remove_pending(&key);
+            return Err(XiaozhiToolInvokeError::Busy);
+        }
+        Err(_) => {
+            remove_pending(&key);
+            return Err(XiaozhiToolInvokeError::Offline);
+        }
     }
 
     let timeout = Duration::from_millis(timeout_ms.clamp(1, MAX_TOOL_INVOKE_TIMEOUT_MS));

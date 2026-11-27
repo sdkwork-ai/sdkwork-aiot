@@ -84,10 +84,17 @@ pub fn firmware_deployment_payload_json(
     device_id: &str,
     force: u32,
 ) -> String {
-    format!(
-        r#"{{"deploymentId":"{deployment_id}","tenantId":{},"organizationId":{},"rolloutId":"{rollout_id}","artifactId":"{artifact_id}","deviceId":"{device_id}","deploymentState":"{DEPLOYMENT_STATE_PENDING}","force":{force}}}"#,
-        association.tenant_id, association.organization_id
-    )
+    serde_json::json!({
+        "deploymentId": deployment_id,
+        "tenantId": association.tenant_id,
+        "organizationId": association.organization_id,
+        "rolloutId": rollout_id,
+        "artifactId": artifact_id,
+        "deviceId": device_id,
+        "deploymentState": DEPLOYMENT_STATE_PENDING,
+        "force": force,
+    })
+    .to_string()
 }
 
 #[cfg(test)]
@@ -182,6 +189,32 @@ mod tests {
 
     fn association() -> AiotStorageAssociation {
         AiotStorageAssociation::tenant_org(100001, 0)
+    }
+
+    #[test]
+    fn deployment_payload_json_round_trips_special_characters() {
+        let deployment_id = "deployment-\"\\\n\t\u{0000}";
+        let rollout_id = "rollout-\"\\\r\n";
+        let artifact_id = "artifact-\"\\\n";
+        let device_id = "device-\"\\\n\t\u{0008}";
+        let payload = firmware_deployment_payload_json(
+            deployment_id,
+            &association(),
+            rollout_id,
+            artifact_id,
+            device_id,
+            7,
+        );
+
+        let value: Value = serde_json::from_str(&payload).expect("valid deployment JSON");
+        assert_eq!(value["deploymentId"], deployment_id);
+        assert_eq!(value["tenantId"], 100001);
+        assert_eq!(value["organizationId"], 0);
+        assert_eq!(value["rolloutId"], rollout_id);
+        assert_eq!(value["artifactId"], artifact_id);
+        assert_eq!(value["deviceId"], device_id);
+        assert_eq!(value["deploymentState"], DEPLOYMENT_STATE_PENDING);
+        assert_eq!(value["force"], 7);
     }
 
     #[test]

@@ -62,7 +62,7 @@
     "requiredPorts": [
       {
         "name": "applicationApiAssembly",
-        "export": "sdkwork_api_aiot_assembly::assemble_api_router_with_database_host",
+        "export": "sdkwork_api_aiot_assembly::assemble_api_router_with_database_host_and_pool",
         "provider": "sdkwork-api-aiot-assembly"
       }
     ],
@@ -76,6 +76,11 @@
     "dependencyApiSurfaces": [],
     "events": [],
     "configKeys": [
+      "SDKWORK_AIOT_ENVIRONMENT",
+      "SDKWORK_ENVIRONMENT",
+      "SDKWORK_AIOT_APPLICATION_PUBLIC_INGRESS_BIND",
+      "SDKWORK_WEB_FRAMEWORK_REDIS_URL",
+      "SDKWORK_WEB_FRAMEWORK_REDIS_PASSWORD_FILE",
       "SDKWORK_DATABASE_ENGINE",
       "SDKWORK_DATABASE_HOST",
       "SDKWORK_DATABASE_PORT",

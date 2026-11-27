@@ -3,7 +3,7 @@
   "generator": "@sdkwork/sdk-generator",
   "sdk": {
     "name": "sdkwork-aiot-app-sdk",
-    "version": "0.1.19",
+    "version": "0.1.21",
     "language": "typescript",
     "sdkType": "app",
     "protocol": "http",
@@ -12,7 +12,7 @@
   "generatedFiles": [
     {
       "path": "bin/publish-core.mjs",
-      "sha256": "a47e95119bf3eafcbcb2102f7024c147f967924e4e3f343d1a29effb4b6765df"
+      "sha256": "6c2553df857f332f1a19e552f24b3320632d898eea5bd7a75fa5dc13a84b141b"
     },
     {
       "path": "bin/publish.ps1",
@@ -32,7 +32,7 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "3a1c94a31d418ddb3c23c50c027845f69c5c34620ce55ce7b567339374ed97c1"
+      "sha256": "812dc8944794e30999555f07e95a444d267e306fb8e6592a1173bcab130f4ed7"
     },
     {
       "path": "LICENSE",
@@ -40,7 +40,7 @@
     },
     {
       "path": "package.json",
-      "sha256": "3171590f95ac0a2edd6227b586bb4c1bb3dc52023926c1653827f98725dfcf6a"
+      "sha256": "6509237d5fee50d5066d8b24eff1ffbbb5e6419c2a59b67a8627cd5e0d32bca3"
     },
     {
       "path": "README.md",
@@ -48,7 +48,7 @@
     },
     {
       "path": "sdkwork-sdk.json",
-      "sha256": "9e49c9f01e4b072bb305ea0dd1195c9b3f662ede144238ad3122163494d3b90f"
+      "sha256": "e6fc4e7a08bb5f8998c28f2e9f3df31c4bb5efa48b815955484bfb4265da0c87"
     },
     {
       "path": "src/api/base.ts",
@@ -107,24 +107,12 @@
       "sha256": "f9c0eab5089ddc5110c0d855f05f290390c26f4ebffe280d8042429520e1823d"
     },
     {
-      "path": "src/types/aiot-device-list-response.ts",
-      "sha256": "e54e70b5c369a861426616af292fe8fd87d40cbc6e9a1ef90d42563a9ad3e89d"
-    },
-    {
-      "path": "src/types/aiot-device-response.ts",
-      "sha256": "9380a061083138cc19a6f4337e426882e495ec5173927127032d70bb02a1cbe6"
-    },
-    {
       "path": "src/types/aiot-device-update-request.ts",
       "sha256": "f76fa5f0802b7de00a2ef4e286f5c54c160763c34f2725c3ac93322abadcaea6"
     },
     {
       "path": "src/types/aiot-device.ts",
       "sha256": "0441d26ee515bc9b34cc44051153f4b7cbc2b4a6538ae90da75a5add8ecc7d18"
-    },
-    {
-      "path": "src/types/aiot-event-list-response.ts",
-      "sha256": "55c0a9dae989e46b646dd06176ac87eb3ddf65dd54e3edfc14a79e44e962f949"
     },
     {
       "path": "src/types/aiot-event.ts",
@@ -160,7 +148,7 @@
     },
     {
       "path": "src/types/index.ts",
-      "sha256": "5a7aa4d7f91bc929b94b3d25f6d765cd5e6a25abbe17694e0c628d79df79a76e"
+      "sha256": "ef6d61ffad062406463375ed3990961bcfe67ed9718991fd444e9226d7749cab"
     },
     {
       "path": "src/types/json-value.ts",
@@ -184,7 +172,7 @@
     },
     {
       "path": "src/types/media-resource.ts",
-      "sha256": "f604bf84f0a297ff88528f7757c01c5da1aa6ee8fe1e244805f37fb0b685ea5a"
+      "sha256": "b01657620a2d8cd2e4fb5815a2ea0ceaf32d34a5c5522b05676d75a51cc765c9"
     },
     {
       "path": "src/types/media-source.ts",

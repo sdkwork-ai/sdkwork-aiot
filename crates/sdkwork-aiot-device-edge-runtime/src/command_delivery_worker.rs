@@ -7,9 +7,11 @@ use sdkwork_aiot_storage_sqlx::open_aiot_device_database_from_env;
 use sdkwork_aiot_transport::HttpRequest;
 
 use crate::active_ws_sessions::{
-    active_ws_sessions, evict_stale_active_ws_sessions, push_ws_command_replies,
+    active_ws_protocol_version, active_ws_sessions, evict_stale_active_ws_sessions,
+    push_ws_command_replies,
 };
 use crate::{xiaozhi_speak_websocket_replies, XiaozhiSessionOptions};
+use sdkwork_aiot_adapter_xiaozhi::PROTOCOL_VERSION_HEADER;
 
 const DEFAULT_COMMAND_DELIVERY_INTERVAL_MS: u64 = 500;
 const DEFAULT_WS_SESSION_TTL_SECONDS: u64 = 300;
@@ -51,6 +53,7 @@ fn run_command_delivery_once(session_ttl: Duration) -> Result<(), String> {
     if online_sessions.is_empty() {
         let _ = evict_stale_active_ws_sessions(session_ttl);
         crate::xiaozhi_ws_media_session::evict_stale_ws_media_sessions(session_ttl);
+        crate::xiaozhi_mcp_catalog::evict_stale_mcp_catalog_sessions(session_ttl);
         return Ok(());
     }
 
@@ -65,11 +68,20 @@ fn run_command_delivery_once(session_ttl: Duration) -> Result<(), String> {
             else {
                 continue;
             };
+            if command.status != "accepted" {
+                continue;
+            }
             if command.capability_name != "audio.playback" || command.command_name != "speak" {
+                repository
+                    .mark_failed(&association, &delivery.command_id)
+                    .map_err(|error| format!("{error:?}"))?;
                 continue;
             }
             let text = extract_speak_text(&command.request_payload_json);
             if text.is_empty() {
+                repository
+                    .mark_failed(&association, &delivery.command_id)
+                    .map_err(|error| format!("{error:?}"))?;
                 continue;
             }
             let session_id = delivery
@@ -77,7 +89,10 @@ fn run_command_delivery_once(session_ttl: Duration) -> Result<(), String> {
                 .clone()
                 .or(command.session_id.clone())
                 .unwrap_or_else(|| format!("{device_id}-command"));
-            let request = HttpRequest::new("GET", "/iot/xiaozhi/ws");
+            let request = HttpRequest::new("GET", "/iot/xiaozhi/ws").with_header(
+                PROTOCOL_VERSION_HEADER,
+                active_ws_protocol_version(&device_id).unwrap_or_else(|| "1".to_string()),
+            );
             let replies = xiaozhi_speak_websocket_replies(
                 &request,
                 &session_id,
@@ -85,7 +100,7 @@ fn run_command_delivery_once(session_ttl: Duration) -> Result<(), String> {
                 speech_pipeline.as_deref(),
             )
             .map_err(|error| error.code)?;
-            if !push_ws_command_replies(&device_id, replies) {
+            if push_ws_command_replies(&device_id, replies).is_err() {
                 continue;
             }
             repository
@@ -96,6 +111,7 @@ fn run_command_delivery_once(session_ttl: Duration) -> Result<(), String> {
 
     let _ = evict_stale_active_ws_sessions(session_ttl);
     crate::xiaozhi_ws_media_session::evict_stale_ws_media_sessions(session_ttl);
+    crate::xiaozhi_mcp_catalog::evict_stale_mcp_catalog_sessions(session_ttl);
     Ok(())
 }
 

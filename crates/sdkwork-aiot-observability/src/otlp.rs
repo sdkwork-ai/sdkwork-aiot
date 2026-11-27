@@ -1,18 +1,54 @@
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::fmt;
+use std::io::Read;
+use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{RuntimeMetricFields, TraceFields};
 
 const DEFAULT_OTLP_TIMEOUT_MS: u64 = 500;
+const DEFAULT_OTLP_CONNECT_TIMEOUT_MS: u64 = 1_000;
+const DEFAULT_OTLP_MAX_RESPONSE_BYTES: u64 = 64 * 1024;
+const DEFAULT_OTLP_EXPORT_QUEUE_CAPACITY: usize = 1_024;
+const MAX_OTLP_EXPORT_QUEUE_CAPACITY: usize = 1_024;
+const MAX_OTLP_EXPORT_PAYLOAD_BYTES: usize = 64 * 1024;
 const DEFAULT_OTLP_SERVICE_NAME: &str = "sdkwork-aiot";
+
+type OtlpExportJob = (OtlpEndpoint, String);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OtlpEndpoint {
     pub host: String,
     pub port: u16,
     pub path: String,
+    scheme: String,
 }
+
+#[derive(Debug)]
+enum OtlpExportError {
+    Http { status: u16, body: String },
+    Transport(String),
+    ResponseTooLarge { limit: u64 },
+    ResponseBody(String),
+}
+
+impl fmt::Display for OtlpExportError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Http { status, body } => {
+                write!(formatter, "otlp_http_error status={status} body={body}")
+            }
+            Self::Transport(error) => write!(formatter, "otlp_transport_error error={error}"),
+            Self::ResponseTooLarge { limit } => {
+                write!(formatter, "otlp_response_too_large limit_bytes={limit}")
+            }
+            Self::ResponseBody(error) => {
+                write!(formatter, "otlp_response_body_error error={error}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for OtlpExportError {}
 
 pub fn configured_otlp_endpoint() -> Option<OtlpEndpoint> {
     let raw = std::env::var("SDKWORK_AIOT_OTLP_ENDPOINT")
@@ -167,60 +203,155 @@ pub fn format_otlp_runtime_metric_payload(
 }
 
 pub fn parse_otlp_endpoint(raw: &str) -> Option<OtlpEndpoint> {
-    let trimmed = raw.trim();
-    let without_scheme = trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"))?;
-    let (authority, path) = match without_scheme.split_once('/') {
-        Some((authority, rest)) => (authority, format!("/{rest}")),
-        None => (without_scheme, "/v1/traces".to_string()),
-    };
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((host, port)) => (host.to_string(), port.parse().ok()?),
-        None => (authority.to_string(), 4318),
-    };
-    if host.is_empty() {
+    let url = url::Url::parse(raw.trim()).ok()?;
+    if url.scheme() != "http" && url.scheme() != "https" {
         return None;
     }
-    Some(OtlpEndpoint { host, port, path })
+    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() {
+        return None;
+    }
+    let host = url.host_str()?.to_string();
+    let default_port = if url.scheme() == "https" { 443 } else { 4318 };
+    let port = url.port().unwrap_or(default_port);
+    let path = if url.path().is_empty() || url.path() == "/" {
+        "/v1/traces".to_string()
+    } else {
+        url.path().to_string()
+    };
+    Some(OtlpEndpoint {
+        host,
+        port,
+        path,
+        scheme: url.scheme().to_string(),
+    })
+}
+
+impl OtlpEndpoint {
+    fn url(&self) -> String {
+        let host = if self.host.contains(':') && !self.host.starts_with('[') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        format!("{}://{host}:{}{}", self.scheme, self.port, self.path)
+    }
 }
 
 fn dispatch_otlp_export(endpoint: OtlpEndpoint, payload: String) {
-    std::thread::spawn(move || {
-        let _ = post_otlp_json(&endpoint, &payload);
-    });
+    let Some(sender) = export_sender() else {
+        return;
+    };
+    enqueue_otlp_export(sender, (endpoint, payload));
 }
 
-fn post_otlp_json(endpoint: &OtlpEndpoint, payload: &str) -> Result<(), String> {
-    let addr: SocketAddr = format!("{}:{}", endpoint.host, endpoint.port)
-        .parse()
-        .map_err(|error: std::net::AddrParseError| error.to_string())?;
-    let timeout = Duration::from_millis(otlp_timeout_ms());
-    let mut stream =
-        TcpStream::connect_timeout(&addr, timeout).map_err(|error| error.to_string())?;
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-
-    let request = format!(
-        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        endpoint.path,
-        endpoint.host,
-        payload.len(),
-        payload
-    );
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|error| error.to_string())?;
-    let mut response = Vec::new();
-    stream
-        .read_to_end(&mut response)
-        .map_err(|error| error.to_string())?;
-    let response_text = String::from_utf8_lossy(&response);
-    if response_text.starts_with("HTTP/1.1 2") || response_text.starts_with("HTTP/1.0 2") {
-        Ok(())
-    } else {
-        Err(format!("otlp_export_failed status={response_text}"))
+fn enqueue_otlp_export(sender: &mpsc::SyncSender<OtlpExportJob>, job: OtlpExportJob) -> bool {
+    if job.1.len() > MAX_OTLP_EXPORT_PAYLOAD_BYTES {
+        eprintln!("sdkwork-aiot-observability otlp_export_payload_too_large");
+        return false;
     }
+    match sender.try_send(job) {
+        Ok(()) => true,
+        Err(mpsc::TrySendError::Full(_)) => {
+            eprintln!("sdkwork-aiot-observability otlp_export_queue_overflow");
+            false
+        }
+        Err(mpsc::TrySendError::Disconnected(_)) => {
+            eprintln!("sdkwork-aiot-observability otlp_export_worker_disconnected");
+            false
+        }
+    }
+}
+
+fn export_sender() -> Option<&'static mpsc::SyncSender<OtlpExportJob>> {
+    static EXPORTER: OnceLock<Option<mpsc::SyncSender<OtlpExportJob>>> = OnceLock::new();
+    EXPORTER
+        .get_or_init(|| {
+            let (sender, receiver) = mpsc::sync_channel(otlp_export_queue_capacity());
+            let spawned = std::thread::Builder::new()
+                .name("sdkwork-aiot-otlp-export".to_string())
+                .spawn(move || run_otlp_export_worker(receiver));
+            if spawned.is_err() {
+                eprintln!("sdkwork-aiot-observability otlp_export_worker_spawn_failed");
+                return None;
+            }
+            Some(sender)
+        })
+        .as_ref()
+}
+
+fn run_otlp_export_worker(receiver: mpsc::Receiver<OtlpExportJob>) {
+    while let Ok((endpoint, payload)) = receiver.recv() {
+        if let Err(error) = post_otlp_json(&endpoint, &payload) {
+            eprintln!("sdkwork-aiot-observability otlp_export_failed error={error}");
+        }
+    }
+}
+
+fn post_otlp_json(endpoint: &OtlpEndpoint, payload: &str) -> Result<(), OtlpExportError> {
+    post_otlp_json_with_limit(endpoint, payload, otlp_max_response_bytes())
+}
+
+fn post_otlp_json_with_limit(
+    endpoint: &OtlpEndpoint,
+    payload: &str,
+    max_response_bytes: u64,
+) -> Result<(), OtlpExportError> {
+    post_otlp_json_with_policy(
+        endpoint,
+        payload,
+        max_response_bytes,
+        Duration::from_millis(otlp_timeout_ms()),
+        Duration::from_millis(otlp_connect_timeout_ms()),
+    )
+}
+
+fn post_otlp_json_with_policy(
+    endpoint: &OtlpEndpoint,
+    payload: &str,
+    max_response_bytes: u64,
+    request_timeout: Duration,
+    connect_timeout: Duration,
+) -> Result<(), OtlpExportError> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(request_timeout)
+        .timeout_connect(connect_timeout)
+        .build();
+    let response = agent
+        .post(&endpoint.url())
+        .set("Content-Type", "application/json")
+        .send_string(payload)
+        .map_err(|error| match error {
+            ureq::Error::Status(status, response) => {
+                let limit = max_response_bytes.min(8 * 1024);
+                let mut body = Vec::new();
+                let read_result = response
+                    .into_reader()
+                    .take(limit + 1)
+                    .read_to_end(&mut body);
+                let body = match read_result {
+                    Ok(_) if body.len() as u64 <= limit => {
+                        String::from_utf8_lossy(&body).into_owned()
+                    }
+                    Ok(_) => format!("<body truncated at {limit} bytes>"),
+                    Err(error) => format!("<body read failed: {error}>"),
+                };
+                OtlpExportError::Http { status, body }
+            }
+            ureq::Error::Transport(error) => OtlpExportError::Transport(error.to_string()),
+        })?;
+
+    let mut body = Vec::new();
+    response
+        .into_reader()
+        .take(max_response_bytes.saturating_add(1))
+        .read_to_end(&mut body)
+        .map_err(|error| OtlpExportError::ResponseBody(error.to_string()))?;
+    if body.len() as u64 > max_response_bytes {
+        return Err(OtlpExportError::ResponseTooLarge {
+            limit: max_response_bytes,
+        });
+    }
+    Ok(())
 }
 
 fn format_otlp_span_payload(
@@ -304,10 +435,195 @@ fn otlp_timeout_ms() -> u64 {
         .max(1)
 }
 
+fn otlp_connect_timeout_ms() -> u64 {
+    std::env::var("SDKWORK_AIOT_OTLP_CONNECT_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(DEFAULT_OTLP_CONNECT_TIMEOUT_MS)
+        .max(1)
+}
+
+fn otlp_max_response_bytes() -> u64 {
+    std::env::var("SDKWORK_AIOT_OTLP_MAX_RESPONSE_BYTES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(DEFAULT_OTLP_MAX_RESPONSE_BYTES)
+        .max(1)
+}
+
+fn otlp_export_queue_capacity() -> usize {
+    std::env::var("SDKWORK_AIOT_OTLP_EXPORT_QUEUE_CAPACITY")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(DEFAULT_OTLP_EXPORT_QUEUE_CAPACITY)
+        .clamp(1, MAX_OTLP_EXPORT_QUEUE_CAPACITY)
+}
+
 fn json_escape(value: &str) -> String {
     value
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")
         .replace('\r', "\\r")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    fn endpoint_with_response(
+        status: &str,
+        body: &str,
+    ) -> (OtlpEndpoint, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("read timeout");
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            let expected_len = loop {
+                let read = stream.read(&mut buffer).expect("request read");
+                if read == 0 {
+                    break request.len();
+                }
+                request.extend_from_slice(&buffer[..read]);
+                if let Some(header_end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n")
+                {
+                    let headers = String::from_utf8_lossy(&request[..header_end]);
+                    let content_length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    let expected_len = header_end + 4 + content_length;
+                    if request.len() >= expected_len {
+                        break expected_len;
+                    }
+                }
+            };
+            assert!(request.len() >= expected_len);
+            stream.write_all(response.as_bytes()).expect("response");
+        });
+        (
+            parse_otlp_endpoint(&format!("http://{address}/v1/traces")).expect("endpoint"),
+            handle,
+        )
+    }
+
+    #[test]
+    fn export_queue_rejects_overflow_without_blocking() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let endpoint = parse_otlp_endpoint("http://collector.example/v1/traces").expect("endpoint");
+        assert!(enqueue_otlp_export(
+            &sender,
+            (endpoint.clone(), "first".to_string())
+        ));
+        assert!(!enqueue_otlp_export(
+            &sender,
+            (endpoint, "overflow".to_string())
+        ));
+        let (_, payload) = receiver.recv().expect("queued export");
+        assert_eq!(payload, "first");
+    }
+
+    #[test]
+    fn export_queue_rejects_oversized_payloads() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let endpoint = parse_otlp_endpoint("http://collector.example/v1/traces").expect("endpoint");
+        assert!(!enqueue_otlp_export(
+            &sender,
+            (endpoint, "x".repeat(MAX_OTLP_EXPORT_PAYLOAD_BYTES + 1),)
+        ));
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
+    fn https_endpoint_keeps_tls_scheme_and_default_port() {
+        let endpoint =
+            parse_otlp_endpoint("https://collector.example/v1/traces").expect("endpoint");
+        assert_eq!(endpoint.scheme, "https");
+        assert_eq!(endpoint.port, 443);
+        assert_eq!(endpoint.url(), "https://collector.example:443/v1/traces");
+    }
+
+    #[test]
+    fn http_failure_preserves_status_and_response_body() {
+        let (endpoint, server) =
+            endpoint_with_response("503 Service Unavailable", "collector down");
+        let error = post_otlp_json_with_limit(&endpoint, "{}", 1024).expect_err("http error");
+        assert!(matches!(
+            error,
+            OtlpExportError::Http { status: 503, ref body } if body == "collector down"
+        ));
+        server.join().expect("server");
+    }
+
+    #[test]
+    fn successful_response_within_limit_is_accepted() {
+        let (endpoint, server) = endpoint_with_response("200 OK", "ok");
+        post_otlp_json_with_limit(&endpoint, "{}", 2).expect("successful export");
+        server.join().expect("server");
+    }
+
+    #[test]
+    fn successful_response_larger_than_limit_is_rejected() {
+        let (endpoint, server) = endpoint_with_response("200 OK", "0123456789");
+        let error = post_otlp_json_with_limit(&endpoint, "{}", 4).expect_err("bounded response");
+        assert!(matches!(
+            error,
+            OtlpExportError::ResponseTooLarge { limit: 4 }
+        ));
+        server.join().expect("server");
+    }
+
+    #[test]
+    fn slow_collector_exceeds_request_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            std::thread::sleep(Duration::from_millis(250));
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        });
+        let endpoint =
+            parse_otlp_endpoint(&format!("http://{address}/v1/traces")).expect("endpoint");
+        let error = post_otlp_json_with_policy(
+            &endpoint,
+            "{}",
+            1024,
+            Duration::from_millis(20),
+            Duration::from_millis(20),
+        )
+        .expect_err("timeout");
+        assert!(matches!(error, OtlpExportError::Transport(_)));
+        server.join().expect("server");
+    }
+
+    #[test]
+    fn connection_failure_is_classified_as_transport_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        drop(listener);
+        let endpoint =
+            parse_otlp_endpoint(&format!("http://{address}/v1/traces")).expect("endpoint");
+        let error = post_otlp_json_with_limit(&endpoint, "{}", 1024).expect_err("transport error");
+        assert!(matches!(error, OtlpExportError::Transport(_)));
+    }
 }

@@ -134,11 +134,20 @@ pub fn decode_xiaozhi_opus_packets_to_pcm16le(
     sample_rate: u32,
     frame_duration_ms: u32,
 ) -> Result<Vec<u8>, String> {
-    let mut pcm = Vec::new();
+    let opus_rate = map_sample_rate(sample_rate)?;
+    let frame_samples = samples_per_frame(sample_rate, frame_duration_ms)?;
+    let mut decoder = Decoder::new(opus_rate, Channels::Mono)
+        .map_err(|error| format!("opus decoder init failed: {error}"))?;
+    let mut pcm = Vec::with_capacity(packets.len().saturating_mul(frame_samples * 2));
     for packet in packets {
-        let frame_pcm =
-            decode_xiaozhi_opus_packet_to_pcm16le(packet, sample_rate, frame_duration_ms)?;
-        pcm.extend_from_slice(&frame_pcm);
+        if packet.is_empty() {
+            return Err("opus packet is empty".to_string());
+        }
+        let mut frame = vec![0i16; frame_samples];
+        let decoded_samples = decoder
+            .decode(Some(packet), &mut frame, false)
+            .map_err(|error| format!("opus decode failed: {error}"))?;
+        pcm.extend_from_slice(&pcm16le_i16_to_bytes(&frame[..decoded_samples]));
     }
     if pcm.is_empty() {
         return Err("decoded pcm is empty".to_string());
@@ -168,6 +177,36 @@ mod tests {
             decode_xiaozhi_opus_packet_to_pcm16le(&packets[0], sample_rate, frame_duration_ms)
                 .unwrap();
         assert_eq!(decoded.len(), pcm.len());
+    }
+
+    #[test]
+    fn packet_batch_decode_preserves_opus_decoder_state() {
+        let sample_rate = 24_000;
+        let frame_duration_ms = 60;
+        let frame_samples = samples_per_frame(sample_rate, frame_duration_ms).unwrap();
+        let samples: Vec<i16> = (0..frame_samples * 4)
+            .map(|index| ((index as f32 * 0.17).sin() * 12_000.0) as i16)
+            .collect();
+        let packets = encode_pcm16le_mono_to_opus_packets(
+            &pcm16le_i16_to_bytes(&samples),
+            sample_rate,
+            frame_duration_ms,
+        )
+        .unwrap();
+        assert_eq!(packets.len(), 4);
+
+        let mut decoder = Decoder::new(SampleRate::Hz24000, Channels::Mono).unwrap();
+        let mut expected = Vec::new();
+        for packet in &packets {
+            let mut frame = vec![0i16; frame_samples];
+            let decoded_samples = decoder.decode(Some(packet), &mut frame, false).unwrap();
+            expected.extend_from_slice(&pcm16le_i16_to_bytes(&frame[..decoded_samples]));
+        }
+
+        let actual =
+            decode_xiaozhi_opus_packets_to_pcm16le(&packets, sample_rate, frame_duration_ms)
+                .unwrap();
+        assert_eq!(actual, expected);
     }
 
     #[test]

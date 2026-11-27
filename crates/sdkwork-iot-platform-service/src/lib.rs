@@ -1443,6 +1443,9 @@ pub fn standard_route_manifest_document(surface: AiotApiSurface) -> serde_json::
             if let Some(tier) = auth_critical_rate_limit_tier(route.operation_id) {
                 route_entry["rateLimitTier"] = serde_json::Value::String(tier.to_string());
             }
+            if route_operation_is_idempotent(route.operation_id) {
+                route_entry["idempotent"] = serde_json::Value::Bool(true);
+            }
             route_entry
         })
         .collect::<Vec<_>>();
@@ -1466,6 +1469,18 @@ pub fn standard_route_manifest_document(surface: AiotApiSurface) -> serde_json::
     })
 }
 
+fn route_operation_is_idempotent(operation_id: &str) -> bool {
+    matches!(
+        operation_id,
+        "devices.create"
+            | "devices.update"
+            | "devices.commands.create"
+            | "devices.credentials.create"
+            | "firmwareArtifacts.create"
+            | "firmwareRollouts.create"
+    )
+}
+
 pub fn standard_route_manifest_json(surface: AiotApiSurface) -> String {
     serde_json::to_string_pretty(&standard_route_manifest_document(surface))
         .expect("serialize route manifest")
@@ -1482,11 +1497,45 @@ pub fn route_contract_for_request(
     })
 }
 
+pub trait AiotDeviceSettingsDeletionUnitOfWork: Send + Sync {
+    fn delete_device_with_settings(
+        &self,
+        association: &AiotStorageAssociation,
+        device_id: &str,
+    ) -> Result<(), AiotDeviceRepositoryError>;
+}
+
+impl AiotDeviceSettingsDeletionUnitOfWork for sdkwork_aiot_storage_sqlx::SqlxDeviceRepository {
+    fn delete_device_with_settings(
+        &self,
+        association: &AiotStorageAssociation,
+        device_id: &str,
+    ) -> Result<(), AiotDeviceRepositoryError> {
+        use sdkwork_aiot_storage_sqlx::PersistedEntityDeletion;
+
+        self.delete_device_with_entities(
+            association,
+            device_id,
+            &[
+                PersistedEntityDeletion::ExactKey {
+                    entity_kind: crate::device_settings::ENTITY_DEVICE_SETTINGS.to_string(),
+                    entity_key: device_id.to_string(),
+                },
+                PersistedEntityDeletion::KeyPrefix {
+                    entity_kind: crate::device_settings::ENTITY_DEVICE_SETTINGS_HISTORY.to_string(),
+                    key_prefix: format!("{device_id}:"),
+                },
+            ],
+        )
+    }
+}
+
 #[derive(Clone)]
 pub struct AiotApiServer {
     surface: AiotApiSurface,
     runtime: AiotRuntime,
     device_repository: Arc<dyn AiotDeviceRepository>,
+    device_settings_deletion: Option<Arc<dyn AiotDeviceSettingsDeletionUnitOfWork>>,
     command_repository: Arc<dyn AiotCommandRepository>,
     event_repository: Arc<dyn AiotEventRepository>,
     twin_repository: Arc<dyn AiotDeviceTwinRepository>,
@@ -1504,6 +1553,7 @@ impl AiotApiServer {
             surface,
             runtime,
             device_repository: Arc::new(InMemoryAiotDeviceRepository::new()),
+            device_settings_deletion: None,
             command_repository: Arc::new(InMemoryAiotCommandRepository::new()),
             event_repository: Arc::new(InMemoryAiotEventRepository::new()),
             twin_repository: Arc::new(InMemoryAiotDeviceTwinRepository::new()),
@@ -1529,6 +1579,14 @@ impl AiotApiServer {
         device_repository: Arc<dyn AiotDeviceRepository>,
     ) -> Self {
         self.device_repository = device_repository;
+        self
+    }
+
+    pub fn with_device_settings_deletion_unit_of_work(
+        mut self,
+        device_settings_deletion: Arc<dyn AiotDeviceSettingsDeletionUnitOfWork>,
+    ) -> Self {
+        self.device_settings_deletion = Some(device_settings_deletion);
         self
     }
 
@@ -2203,15 +2261,23 @@ impl AiotApiServer {
         device_id: &str,
     ) -> Result<(), HttpResponse> {
         let association = request_context_to_storage_association(context)?;
+        if let Some(deletion) = &self.device_settings_deletion {
+            deletion
+                .delete_device_with_settings(&association, device_id)
+                .map_err(device_repository_error_to_response)?;
+            return Ok(());
+        }
         self.device_repository
             .delete_device(&association, device_id)
             .map_err(device_repository_error_to_response)?;
-        // Settings are keyed by device id, so a recreated device must not
-        // inherit stale overrides. Cleanup is best-effort: the device deletion
-        // already succeeded and must not be reported as failed.
-        let _ = self
-            .device_settings_repository
-            .delete(&association, device_id);
+        self.device_settings_repository
+            .delete(&association, device_id)
+            .map_err(|error| {
+                device_settings_error_response(
+                    &HttpRequest::new("DELETE", format!("/backend/v3/api/iot/devices/{device_id}")),
+                    AiotDeviceSettingsError::Repository(error),
+                )
+            })?;
         Ok(())
     }
 
@@ -2507,6 +2573,7 @@ impl AiotApiServer {
 
     fn list_device_settings_history(
         &self,
+        request: &HttpRequest,
         context: &AiotRequestContext,
         device_id: &str,
         params: OffsetListPageParams,
@@ -2521,8 +2588,11 @@ impl AiotApiServer {
         }
         let entries = self
             .device_settings_repository
-            .list_history(&association, device_id);
-        Ok(paginate_bounded_catalog(entries, params))
+            .list_history_page(&association, device_id, params)
+            .map_err(|error| {
+                device_settings_error_response(request, AiotDeviceSettingsError::Repository(error))
+            })?;
+        Ok(entries)
     }
 
     fn apply_device_settings(
@@ -2541,38 +2611,60 @@ impl AiotApiServer {
         )?;
         let updated_at = current_rfc3339_timestamp();
         let updated_by = context.user_id.clone();
-        let record = self
-            .device_settings_repository
-            .replace_overrides(
-                &association,
-                device_id,
-                expected_revision,
-                resolution.overrides.clone(),
-                &updated_at,
-                updated_by.as_deref(),
-            )
-            .map_err(AiotDeviceSettingsError::Repository)?;
-        self.publish_device_settings_to_twin(
-            &association,
-            device_id,
-            &resolution,
-            record.revision,
-        )?;
         let history_entry = AiotDeviceSettingsHistoryEntry {
             device_id: device_id.to_string(),
-            revision: record.revision,
+            revision: current.record.revision.saturating_add(1),
             overrides: resolution.overrides.clone(),
             changed_keys: changed_override_keys(&current.record.overrides, &resolution.overrides),
             action,
             updated_at: updated_at.clone(),
             updated_by: updated_by.clone(),
         };
-        // Audit is best-effort: the settings write already succeeded, so a
-        // history persistence failure must not turn the operator's save into an
-        // error.
-        let _ = self
+        let effective_json = serde_json::to_string(&serde_json::Value::Object(
+            resolution.effective.clone().into_iter().collect(),
+        ))
+        .unwrap_or_else(|_| "{}".to_string());
+        let twin_association = association.clone();
+        let twin_device_id = device_id.to_string();
+        let twin_effective_json = effective_json.clone();
+        let record = self
             .device_settings_repository
-            .append_history(&association, &history_entry);
+            .replace_overrides_with_history_and_twin(
+                &association,
+                device_id,
+                expected_revision,
+                resolution.overrides.clone(),
+                &updated_at,
+                updated_by.as_deref(),
+                &history_entry,
+                move |revision| {
+                    vec![
+                        AiotTwinPropertyUpsertCommand::new(
+                            twin_association.clone(),
+                            &twin_device_id,
+                            "settings",
+                        )
+                        .with_desired_value_json(twin_effective_json.clone()),
+                        AiotTwinPropertyUpsertCommand::new(
+                            twin_association.clone(),
+                            &twin_device_id,
+                            "settingsRevision",
+                        )
+                        .with_desired_value_json(
+                            JsonValue::String(revision.to_string()).to_string(),
+                        ),
+                    ]
+                },
+            )
+            .map_err(AiotDeviceSettingsError::Repository)?;
+        if self.device_settings_repository.is_in_memory() {
+            self.publish_device_settings_to_twin(
+                &association,
+                device_id,
+                &resolution,
+                record.revision,
+            )?;
+        }
         Ok(AiotDeviceSettingsSnapshot {
             record,
             resolution,
@@ -4152,7 +4244,7 @@ pub fn handle_resolved_api_request(
                 Ok(params) => params,
                 Err(response) => return response,
             };
-            match server.list_device_settings_history(context, device_id, page_params) {
+            match server.list_device_settings_history(request, context, device_id, page_params) {
                 Ok(page) => standard_device_settings_history_response(
                     request,
                     &page.items,
@@ -7857,7 +7949,7 @@ fn command_resource_json(command: &AiotCommandRecord) -> String {
         json_value_or_string(&command.request_payload_json),
         json_string_or_null(command.request_media_resource_id.as_deref()),
         json_string_or_null(command.request_object_blob_id.as_deref()),
-        json_raw_or_null(command.request_media_json.as_deref()),
+        public_media_json_or_null(command.request_media_json.as_deref()),
         json_escape(&command.status),
         json_string_or_null(command.trace_id.as_deref()),
         json_string_or_null(command.timeout_at.as_deref()),
@@ -7875,7 +7967,7 @@ fn command_result_json(result: &sdkwork_aiot_storage::AiotCommandResultRecord) -
         json_raw_or_null(result.result_payload_json.as_deref()),
         json_string_or_null(result.result_media_resource_id.as_deref()),
         json_string_or_null(result.result_object_blob_id.as_deref()),
-        json_raw_or_null(result.result_media_json.as_deref()),
+        public_media_json_or_null(result.result_media_json.as_deref()),
         json_string_or_null(result.occurred_at.as_deref()),
     )
 }
@@ -7913,7 +8005,7 @@ fn event_resource_json(event: &AiotDeviceEventRecord) -> String {
         json_string_or_null(event.payload_hash.as_deref()),
         json_string_or_null(event.media_resource_id.as_deref()),
         json_string_or_null(event.object_blob_id.as_deref()),
-        json_raw_or_null(event.media_json.as_deref()),
+        public_media_json_or_null(event.media_json.as_deref()),
         json_value_or_string(&event.payload_json),
         json_escape(&event.occurred_at),
     )
@@ -8057,7 +8149,7 @@ fn firmware_artifact_resource_json(artifact: &AiotFirmwareArtifactRecord) -> Str
         json_escape(&artifact.artifact_key),
         json_escape(&artifact.version),
         json_escape(&artifact.media_resource_id),
-        json_value_or_string(&artifact.resource_json),
+        public_media_json_or_null(Some(&artifact.resource_json)),
         media_resource_object_blob_id(&artifact.resource_json),
         json_escape(&artifact.sha256),
         json_string_or_null(artifact.signature.as_deref()),
@@ -8192,6 +8284,36 @@ fn json_value_or_string(value: &str) -> String {
     }
 }
 
+fn public_media_json_or_null(resource_json: Option<&str>) -> String {
+    let Some(resource_json) = resource_json else {
+        return "null".to_string();
+    };
+    let Ok(mut value) = serde_json::from_str::<JsonValue>(resource_json) else {
+        return json_raw_or_null(Some(resource_json));
+    };
+    strip_media_storage_fields(&mut value);
+    value.to_string()
+}
+
+fn strip_media_storage_fields(value: &mut JsonValue) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    for field in ["objectBlobId", "bucketId", "objectKey", "objectVersion"] {
+        object.remove(field);
+    }
+    if let Some(poster) = object.get_mut("poster") {
+        strip_media_storage_fields(poster);
+    }
+    for field in ["thumbnails", "variants"] {
+        if let Some(items) = object.get_mut(field).and_then(JsonValue::as_array_mut) {
+            for item in items {
+                strip_media_storage_fields(item);
+            }
+        }
+    }
+}
+
 fn media_resource_object_blob_id(resource_json: &str) -> String {
     serde_json::from_str::<JsonValue>(resource_json)
         .ok()
@@ -8322,12 +8444,7 @@ fn assistant_chat_user_text(payload_json: &str) -> String {
 
 #[cfg(feature = "intelligence-kernel")]
 fn current_rfc3339_timestamp() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
-    format!("{seconds}")
+    sdkwork_utils_rust::now().to_rfc3339()
 }
 
 fn json_escape(value: &str) -> String {

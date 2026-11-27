@@ -4750,18 +4750,6 @@
           "uri": {
             "type": "string"
           },
-          "objectBlobId": {
-            "type": "string"
-          },
-          "bucketId": {
-            "type": "string"
-          },
-          "objectKey": {
-            "type": "string"
-          },
-          "objectVersion": {
-            "type": "string"
-          },
           "fileName": {
             "type": "string",
             "maxLength": 512
