@@ -309,7 +309,7 @@ pub trait AiotDeviceRepository: Send + Sync {
         &self,
         association: &AiotStorageAssociation,
         device_id: &str,
-    ) -> Option<AiotDeviceRecord>;
+    ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError>;
     fn list_devices(
         &self,
         association: &AiotStorageAssociation,
@@ -336,8 +336,8 @@ pub trait AiotDeviceRepository: Send + Sync {
         _association: &AiotStorageAssociation,
         _owner: &AiotDeviceOwnerScope,
         _device_id: &str,
-    ) -> Option<AiotDeviceRecord> {
-        None
+    ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
+        Ok(None)
     }
     /// Lists devices visible to a user console: user-owned devices plus
     /// tenant-provisioned ("device"-owned) assets.
@@ -356,8 +356,8 @@ pub trait AiotDeviceRepository: Send + Sync {
         _association: &AiotStorageAssociation,
         _user_id: &str,
         _device_id: &str,
-    ) -> Option<AiotDeviceRecord> {
-        None
+    ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
+        Ok(None)
     }
     /// Rollout/batch targeting: returns device ids only, optionally filtered by product, bounded by limit.
     fn list_device_ids_for_rollout(
@@ -929,13 +929,13 @@ impl AiotDeviceRepository for InMemoryAiotDeviceRepository {
         &self,
         association: &AiotStorageAssociation,
         device_id: &str,
-    ) -> Option<AiotDeviceRecord> {
-        self.state
+    ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
+        Ok(self.state
             .lock()
             .expect("in-memory device repo poisoned")
             .devices
             .get(&scoped_device_key(association, device_id))
-            .cloned()
+            .cloned())
     }
 
     fn list_devices(
@@ -986,8 +986,8 @@ impl AiotDeviceRepository for InMemoryAiotDeviceRepository {
         association: &AiotStorageAssociation,
         owner: &AiotDeviceOwnerScope,
         device_id: &str,
-    ) -> Option<AiotDeviceRecord> {
-        self.state
+    ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
+        Ok(self.state
             .lock()
             .expect("in-memory device repo poisoned")
             .devices
@@ -995,7 +995,7 @@ impl AiotDeviceRepository for InMemoryAiotDeviceRepository {
             .filter(|device| {
                 device.owner_type == owner.owner_type && device.owner_id == owner.owner_id
             })
-            .cloned()
+            .cloned())
     }
     fn list_devices_for_user_scope(
         &self,
@@ -1025,8 +1025,8 @@ impl AiotDeviceRepository for InMemoryAiotDeviceRepository {
         association: &AiotStorageAssociation,
         user_id: &str,
         device_id: &str,
-    ) -> Option<AiotDeviceRecord> {
-        self.state
+    ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
+        Ok(self.state
             .lock()
             .expect("in-memory device repo poisoned")
             .devices
@@ -1035,7 +1035,7 @@ impl AiotDeviceRepository for InMemoryAiotDeviceRepository {
                 device.owner_type == "device"
                     || (device.owner_type == "user" && device.owner_id == user_id)
             })
-            .cloned()
+            .cloned())
     }
 
     fn list_device_ids_for_rollout(

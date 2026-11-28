@@ -85,12 +85,17 @@ fn sqlite_device_and_settings_deletion_rolls_back_on_settings_failure() {
             .err(),
         Some(AiotDeviceRepositoryError::PersistenceFailure)
     );
-    assert!(devices.get_device(&association, "atomic-device").is_some());
+    assert!(devices
+        .get_device(&association, "atomic-device")
+        .expect("device remains after rollback")
+        .is_some());
     assert!(entities
         .get_entity(&association, "device_settings", "atomic-device")
+        .expect("settings query")
         .is_some());
     assert!(entities
         .get_entity(&association, "device_settings_history", "atomic-device:1")
+        .expect("history query")
         .is_some());
 
     sqlite
@@ -99,12 +104,17 @@ fn sqlite_device_and_settings_deletion_rolls_back_on_settings_failure() {
     devices
         .delete_device_with_entities(&association, "atomic-device", &deletions)
         .expect("retry atomic deletion");
-    assert!(devices.get_device(&association, "atomic-device").is_none());
+    assert!(devices
+        .get_device(&association, "atomic-device")
+        .expect("device removed after retry")
+        .is_none());
     assert!(entities
         .get_entity(&association, "device_settings", "atomic-device")
+        .expect("settings query")
         .is_none());
     assert!(entities
         .get_entity(&association, "device_settings_history", "atomic-device:1")
+        .expect("history query")
         .is_none());
 }
 
@@ -223,7 +233,8 @@ fn sqlite_sqlx_device_repository_persists_crud_and_reopen_reads_state() {
         let association = AiotStorageAssociation::tenant_org(100001, 0);
         let retrieved = reopened
             .get_device(&association, "sqlite-device-001")
-            .expect("retrieve after reopen");
+            .expect("retrieve after reopen")
+            .expect("device exists after reopen");
         assert_eq!(retrieved.display_name, "SQLite Device Updated");
         assert_eq!(retrieved.status, "inactive");
         assert_eq!(
@@ -236,6 +247,7 @@ fn sqlite_sqlx_device_repository_persists_crud_and_reopen_reads_state() {
             .expect("delete after reopen");
         assert!(reopened
             .get_device(&association, "sqlite-device-001")
+            .expect("retrieve deleted device")
             .is_none());
     }
 
@@ -1936,6 +1948,7 @@ fn sqlx_pool_sql_statement_executor_persists_device_create_batch() {
     let association = AiotStorageAssociation::tenant_org(100001, 0);
     let loaded = repo
         .get_device(&association, "sqlx-device-001")
+        .expect("device query")
         .expect("device persisted");
     assert_eq!(loaded.display_name, "Sqlx Device");
     assert_eq!(loaded.client_id.as_deref(), Some("sqlx-client"));
@@ -2130,6 +2143,7 @@ fn firmware_ota_catalog_isolates_same_device_across_tenant_and_organization() {
             .expect("deployment");
         let hint = catalog
             .resolve_for_device_in_scope(association, "shared-device")
+            .expect("scoped ota query")
             .expect("scoped hint");
         assert_eq!(hint.version, version);
     }
@@ -2137,12 +2151,14 @@ fn firmware_ota_catalog_isolates_same_device_across_tenant_and_organization() {
     let foreign = AiotStorageAssociation::tenant_org(100003, 12);
     assert!(catalog
         .resolve_for_device_in_scope(&foreign, "shared-device")
+        .expect("foreign ota query")
         .is_none());
     let missing_organization = AiotStorageAssociation::tenant_org(100001, 12);
     assert!(catalog
         .resolve_for_device_in_scope(&missing_organization, "shared-device")
+        .expect("missing organization ota query")
         .is_none());
-    assert!(catalog.resolve_for_device("shared-device").is_none());
+    assert!(catalog.resolve_for_device("shared-device").expect("legacy ota query").is_none());
     assert!(catalog
         .mark_offered_deployment_completed_for_device("shared-device")
         .is_err());
@@ -2153,6 +2169,7 @@ fn firmware_ota_catalog_isolates_same_device_across_tenant_and_organization() {
     for (index, association) in scopes.iter().enumerate() {
         let entity = store
             .get_entity(association, ENTITY_FIRMWARE_DEPLOYMENT, "shared-deployment")
+            .expect("deployment query")
             .expect("deployment");
         let expected = if index == 0 { "completed" } else { "offered" };
         assert!(entity

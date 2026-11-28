@@ -742,7 +742,7 @@ impl PersistedEntityRepository {
         association: &AiotStorageAssociation,
         entity_kind: &str,
         entity_key: &str,
-    ) -> Option<PersistedEntityRecord> {
+    ) -> Result<Option<PersistedEntityRecord>, PersistedEntityError> {
         let association = association.clone();
         let entity_kind = entity_kind.to_string();
         let entity_key = entity_key.to_string();
@@ -782,8 +782,7 @@ impl PersistedEntityRepository {
                 }
             }
         })
-        .ok()
-        .flatten()
+        .map_err(|_| PersistedEntityError::PersistenceFailure)
     }
 
     pub fn list_entities_page(
@@ -1354,6 +1353,7 @@ mod tests {
             .expect("write first store");
         assert!(second
             .get_entity(&association, "settings", "dev-1")
+            .expect("settings query")
             .is_none());
     }
 
@@ -1523,6 +1523,7 @@ mod tests {
         );
         assert!(store
             .get_entity(&association, "settings", "dev-1")
+            .expect("settings query")
             .is_some());
         assert!(store
             .get_entity(
@@ -1530,6 +1531,7 @@ mod tests {
                 "settings_history",
                 "dev-1:00000000000000000001"
             )
+            .expect("history query")
             .is_some());
 
         store
@@ -1546,6 +1548,7 @@ mod tests {
             .expect("delete settings and history");
         assert!(store
             .get_entity(&association, "settings", "dev-1")
+            .expect("settings query")
             .is_none());
         assert!(store
             .get_entity(
@@ -1553,6 +1556,7 @@ mod tests {
                 "settings_history",
                 "dev-1:00000000000000000001"
             )
+            .expect("history query")
             .is_none());
         assert!(store
             .get_entity(
@@ -1560,6 +1564,7 @@ mod tests {
                 "settings_history",
                 "dev-1-extra:00000000000000000003"
             )
+            .expect("history query")
             .is_some());
     }
 
@@ -1702,9 +1707,11 @@ mod tests {
         assert!(result.is_err());
         assert!(store
             .get_entity(&association, "settings", "dev-1")
+            .expect("settings query")
             .is_none());
         assert!(store
             .get_entity(&association, "settings_history", "dev-1-1")
+            .expect("history query")
             .is_none());
     }
 
@@ -1746,6 +1753,7 @@ mod tests {
         assert_eq!(result, Err(PersistedEntityError::Duplicate));
         let stored = store
             .get_entity(&association, "settings", "dev-1")
+            .expect("settings query")
             .expect("settings remain");
         assert_eq!(stored.payload_json, r#"{"revision":1,"value":"old"}"#);
     }

@@ -119,7 +119,8 @@ fn in_memory_device_repository_supports_scoped_crud_lifecycle() {
 
     let retrieved = repo
         .get_device(&association, "device-001")
-        .expect("retrieve device");
+        .expect("retrieve device")
+        .expect("device exists");
     assert_eq!(retrieved.display_name, "Front Door");
 
     let updated = repo
@@ -139,7 +140,10 @@ fn in_memory_device_repository_supports_scoped_crud_lifecycle() {
 
     repo.delete_device(&association, "device-001")
         .expect("delete device");
-    assert!(repo.get_device(&association, "device-001").is_none());
+    assert!(repo
+        .get_device(&association, "device-001")
+        .expect("retrieve deleted device")
+        .is_none());
 }
 
 #[test]
@@ -192,6 +196,7 @@ fn in_memory_device_repository_rejects_duplicate_and_cross_scope_operations() {
     );
     assert_eq!(
         repo.get_device(&assoc_b, "shared-device")
+            .unwrap()
             .unwrap()
             .display_name,
         "B"

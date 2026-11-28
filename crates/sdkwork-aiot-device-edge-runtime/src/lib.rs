@@ -1094,8 +1094,13 @@ impl XiaozhiOtaProfileProvider for RolloutAwareXiaozhiOtaProfileProvider {
         if device_id.is_empty() {
             return metadata;
         }
-        let Some(hint) = catalog.resolve_for_device_in_scope(association, device_id) else {
-            return metadata;
+        let hint = match catalog.resolve_for_device_in_scope(association, device_id) {
+            Ok(Some(hint)) => hint,
+            Ok(None) => return metadata,
+            Err(error) => {
+                eprintln!("sdkwork-aiot firmware_ota_resolution_failed error={error:?}");
+                return metadata;
+            }
         };
         metadata.with_firmware(hint.version, hint.url, hint.force != 0)
     }

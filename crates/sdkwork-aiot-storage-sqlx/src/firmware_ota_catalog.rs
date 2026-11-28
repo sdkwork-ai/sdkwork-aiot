@@ -53,8 +53,13 @@ impl FirmwareOtaCatalog {
 
     /// Resolves a firmware hint only when the device has one unambiguous stored scope.
     /// Callers with authenticated scope must use [`Self::resolve_for_device_in_scope`].
-    pub fn resolve_for_device(&self, device_id: &str) -> Option<FirmwareOtaHint> {
-        let association = self.resolve_unique_device_scope(device_id)?;
+    pub fn resolve_for_device(
+        &self,
+        device_id: &str,
+    ) -> Result<Option<FirmwareOtaHint>, PersistedEntityError> {
+        let Some(association) = self.resolve_unique_device_scope(device_id)? else {
+            return Ok(None);
+        };
         self.resolve_for_device_in_scope(&association, device_id)
     }
 
@@ -63,24 +68,18 @@ impl FirmwareOtaCatalog {
         &self,
         association: &AiotStorageAssociation,
         device_id: &str,
-    ) -> Option<FirmwareOtaHint> {
+    ) -> Result<Option<FirmwareOtaHint>, PersistedEntityError> {
         let device_id = device_id.trim();
         if device_id.is_empty() {
-            return None;
+            return Ok(None);
         }
 
-        let deployment = match self.list_deployments_for_device(
-            association,
-            device_id,
-            DEPLOYMENT_STATE_PENDING,
-        ) {
-            Ok(deployments) => deployments
-                .into_iter()
-                .max_by(|left, right| left.deployment_id.cmp(&right.deployment_id))?,
-            Err(error) => {
-                eprintln!("sdkwork-aiot firmware_deployment_query_failed error={error:?}");
-                return None;
-            }
+        let Some(deployment) = self
+            .list_deployments_for_device(association, device_id, DEPLOYMENT_STATE_PENDING)?
+            .into_iter()
+            .max_by(|left, right| left.deployment_id.cmp(&right.deployment_id))
+        else {
+            return Ok(None);
         };
 
         let artifact = self
@@ -88,25 +87,25 @@ impl FirmwareOtaCatalog {
                 association,
                 ENTITY_FIRMWARE_ARTIFACT,
                 &deployment.artifact_id,
-            )
-            .and_then(|row| parse_artifact_row(&row))?;
+            )?;
+        let artifact = parse_artifact_row(&artifact)
+            .ok_or(PersistedEntityError::PersistenceFailure)?;
 
-        let (version, url, force) = resolve_firmware_download_url(
+        let Some((version, url, force)) = resolve_firmware_download_url(
             &artifact.artifact_id,
             &artifact.version,
             &artifact.resource_json,
-        )?;
+        ) else {
+            return Ok(None);
+        };
 
-        if let Err(error) = self.mark_deployment_offered(association, &deployment.deployment_id) {
-            eprintln!("sdkwork-aiot firmware_deployment_state_update_failed error={error:?}");
-            return None;
-        }
+        self.mark_deployment_offered(association, &deployment.deployment_id)?;
 
-        Some(FirmwareOtaHint {
+        Ok(Some(FirmwareOtaHint {
             version,
             url,
             force: deployment.force.max(force),
-        })
+        }))
     }
 
     /// Marks a deployment completed after the device reports a successful OTA apply.
@@ -130,7 +129,7 @@ impl FirmwareOtaCatalog {
         device_id: &str,
     ) -> Result<(), PersistedEntityError> {
         let association = self
-            .resolve_unique_device_scope(device_id)
+            .resolve_unique_device_scope(device_id)?
             .ok_or(PersistedEntityError::NotFound)?;
         self.mark_offered_deployment_completed_for_device_in_scope(&association, device_id)
     }
@@ -170,9 +169,9 @@ impl FirmwareOtaCatalog {
         deployment_id: &str,
         deployment_state: &str,
     ) -> Result<(), PersistedEntityError> {
-        let Some(entity) =
-            self.store
-                .get_entity(association, ENTITY_FIRMWARE_DEPLOYMENT, deployment_id)
+        let Some(entity) = self
+            .store
+            .get_entity(association, ENTITY_FIRMWARE_DEPLOYMENT, deployment_id)?
         else {
             return Err(PersistedEntityError::NotFound);
         };
@@ -200,12 +199,13 @@ impl FirmwareOtaCatalog {
         association: &AiotStorageAssociation,
         entity_kind: &str,
         entity_key: &str,
-    ) -> Option<ScopedEntityRow> {
+    ) -> Result<ScopedEntityRow, PersistedEntityError> {
         self.store
-            .get_entity(association, entity_kind, entity_key)
+            .get_entity(association, entity_kind, entity_key)?
             .map(|entity| ScopedEntityRow {
                 payload_json: entity.payload_json,
             })
+            .ok_or(PersistedEntityError::NotFound)
     }
 
     fn mark_deployment_offered(
@@ -216,10 +216,13 @@ impl FirmwareOtaCatalog {
         self.set_deployment_state(association, deployment_id, DEPLOYMENT_STATE_OFFERED)
     }
 
-    fn resolve_unique_device_scope(&self, device_id: &str) -> Option<AiotStorageAssociation> {
+    fn resolve_unique_device_scope(
+        &self,
+        device_id: &str,
+    ) -> Result<Option<AiotStorageAssociation>, PersistedEntityError> {
         let device_id = device_id.trim();
         if device_id.is_empty() {
-            return None;
+            return Ok(None);
         }
 
         self.store
@@ -270,8 +273,7 @@ impl FirmwareOtaCatalog {
                     None
                 })
             })
-            .ok()
-            .flatten()
+            .map_err(|_| PersistedEntityError::PersistenceFailure)
     }
 
     fn list_deployments_for_device(
@@ -584,6 +586,7 @@ mod tests {
 
         let hint = catalog
             .resolve_for_device_in_scope(&association, "device-ota-001")
+            .expect("ota query")
             .expect("ota hint");
         assert_eq!(hint.version, "2.0.0");
         assert_eq!(hint.url, "https://cdn.example.com/fw-2.bin");
@@ -595,6 +598,7 @@ mod tests {
                 ENTITY_FIRMWARE_DEPLOYMENT,
                 "firmware-deployment-0001",
             )
+            .expect("deployment query")
             .expect("deployment entity");
         assert!(offered
             .payload_json
@@ -603,6 +607,7 @@ mod tests {
         assert!(
             catalog
                 .resolve_for_device_in_scope(&association, "device-ota-001")
+                .expect("ota query")
                 .is_none(),
             "offered deployments must not be re-served on subsequent OTA polls",
         );
@@ -620,7 +625,7 @@ mod tests {
             "completed deployments must not be completed twice",
         );
         assert!(
-            catalog.resolve_for_device("device-ota-001").is_none(),
+            catalog.resolve_for_device("device-ota-001").expect("legacy ota query").is_none(),
             "legacy device-only lookup must not fall back to deployment rows",
         );
     }
@@ -652,13 +657,14 @@ mod tests {
 
         assert!(catalog
             .resolve_for_device_in_scope(&association, "device-ota-001")
-            .is_none());
+            .is_err());
         let older = store
             .get_entity(
                 &association,
                 ENTITY_FIRMWARE_DEPLOYMENT,
                 "firmware-deployment-0001",
             )
+            .expect("older deployment query")
             .expect("older deployment");
         assert!(older
             .payload_json
@@ -708,6 +714,7 @@ mod tests {
         for (index, association) in scopes.iter().enumerate() {
             let hint = catalog
                 .resolve_for_device_in_scope(association, "shared-device")
+                .expect("scoped ota query")
                 .expect("scoped ota hint");
             assert_eq!(hint.version, format!("2.{index}.0"));
         }
@@ -716,11 +723,12 @@ mod tests {
         assert!(
             catalog
                 .resolve_for_device_in_scope(&foreign, "shared-device")
+                .expect("foreign ota query")
                 .is_none(),
             "another scope must not receive a same-device deployment"
         );
         assert!(
-            catalog.resolve_for_device("shared-device").is_none(),
+            catalog.resolve_for_device("shared-device").expect("legacy ota query").is_none(),
             "ambiguous device-only lookup must fail closed"
         );
         assert!(
@@ -736,6 +744,7 @@ mod tests {
         for (index, association) in scopes.iter().enumerate() {
             let entity = store
                 .get_entity(association, ENTITY_FIRMWARE_DEPLOYMENT, "shared-deployment")
+                .expect("deployment query")
                 .expect("deployment entity");
             let expected = if index == 0 { "completed" } else { "offered" };
             assert!(

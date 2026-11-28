@@ -121,8 +121,8 @@ mod tests {
             &self,
             _association: &AiotStorageAssociation,
             _device_id: &str,
-        ) -> Option<AiotDeviceRecord> {
-            None
+        ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
+            Ok(None)
         }
 
         fn list_devices(

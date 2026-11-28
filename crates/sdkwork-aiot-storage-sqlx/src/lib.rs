@@ -360,13 +360,13 @@ impl AiotDeviceRepository for InMemorySqlxDeviceRepository {
         &self,
         association: &AiotStorageAssociation,
         device_id: &str,
-    ) -> Option<AiotDeviceRecord> {
-        self.state
+    ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
+        Ok(self.state
             .lock()
             .expect("sqlx device repo state poisoned")
             .devices
             .get(&scoped_device_key(association, device_id))
-            .cloned()
+            .cloned())
     }
 
     fn list_devices(
@@ -417,8 +417,8 @@ impl AiotDeviceRepository for InMemorySqlxDeviceRepository {
         association: &AiotStorageAssociation,
         owner: &AiotDeviceOwnerScope,
         device_id: &str,
-    ) -> Option<AiotDeviceRecord> {
-        self.state
+    ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
+        Ok(self.state
             .lock()
             .expect("sqlx device repo state poisoned")
             .devices
@@ -426,7 +426,7 @@ impl AiotDeviceRepository for InMemorySqlxDeviceRepository {
             .filter(|device| {
                 device.owner_type == owner.owner_type && device.owner_id == owner.owner_id
             })
-            .cloned()
+            .cloned())
     }
     fn list_devices_for_user_scope(
         &self,
@@ -456,8 +456,8 @@ impl AiotDeviceRepository for InMemorySqlxDeviceRepository {
         association: &AiotStorageAssociation,
         user_id: &str,
         device_id: &str,
-    ) -> Option<AiotDeviceRecord> {
-        self.state
+    ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
+        Ok(self.state
             .lock()
             .expect("sqlx device repo state poisoned")
             .devices
@@ -466,7 +466,7 @@ impl AiotDeviceRepository for InMemorySqlxDeviceRepository {
                 device.owner_type == "device"
                     || (device.owner_type == "user" && device.owner_id == user_id)
             })
-            .cloned()
+            .cloned())
     }
 
     fn list_device_ids_for_rollout(

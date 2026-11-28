@@ -142,19 +142,21 @@ impl AiotDeviceSettingsRepositoryHandle {
         &self,
         association: &AiotStorageAssociation,
         device_id: &str,
-    ) -> AiotDeviceSettingsRecord {
+    ) -> Result<AiotDeviceSettingsRecord, AiotDeviceSettingsRepositoryError> {
         if let Some(store) = &self.store {
             return store
                 .get_entity(association, ENTITY_DEVICE_SETTINGS, device_id)
-                .and_then(|entity| parse_record(&entity.payload_json))
-                .unwrap_or_else(|| AiotDeviceSettingsRecord::empty(device_id));
+                .map_err(|_| AiotDeviceSettingsRepositoryError::StorageFailure)?
+                .map(|entity| parse_record(&entity.payload_json))
+                .transpose()
+                .map(|record| record.unwrap_or_else(|| AiotDeviceSettingsRecord::empty(device_id)));
         }
-        self.memory
+        Ok(self.memory
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&scoped_key(association, device_id))
             .cloned()
-            .unwrap_or_else(|| AiotDeviceSettingsRecord::empty(device_id))
+            .unwrap_or_else(|| AiotDeviceSettingsRecord::empty(device_id)))
     }
 
     /// Replaces the overrides of one device.
@@ -283,7 +285,7 @@ impl AiotDeviceSettingsRepositoryHandle {
             .write_guard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let current = self.get(association, device_id);
+        let current = self.get(association, device_id)?;
         if let Some(expected) = expected_revision {
             if expected != current.revision {
                 return Err(AiotDeviceSettingsRepositoryError::RevisionConflict {

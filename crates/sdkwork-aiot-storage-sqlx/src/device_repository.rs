@@ -437,7 +437,7 @@ impl AiotDeviceRepository for SqlxDeviceRepository {
         &self,
         association: &AiotStorageAssociation,
         device_id: &str,
-    ) -> Option<AiotDeviceRecord> {
+    ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
         let association = association.clone();
         let device_id = device_id.to_string();
         self.db
@@ -468,8 +468,7 @@ impl AiotDeviceRepository for SqlxDeviceRepository {
                     }
                 }
             })
-            .ok()
-            .flatten()
+            .map_err(map_device_sql_error)
     }
 
     fn list_devices(
@@ -615,7 +614,7 @@ impl AiotDeviceRepository for SqlxDeviceRepository {
         association: &AiotStorageAssociation,
         owner: &AiotDeviceOwnerScope,
         device_id: &str,
-    ) -> Option<AiotDeviceRecord> {
+    ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
         let association = association.clone();
         let owner = owner.clone();
         let device_id = device_id.to_string();
@@ -651,8 +650,7 @@ impl AiotDeviceRepository for SqlxDeviceRepository {
                     }
                 }
             })
-            .ok()
-            .flatten()
+            .map_err(map_device_sql_error)
     }
 
     fn list_devices_for_user_scope(
@@ -730,7 +728,7 @@ impl AiotDeviceRepository for SqlxDeviceRepository {
         association: &AiotStorageAssociation,
         user_id: &str,
         device_id: &str,
-    ) -> Option<AiotDeviceRecord> {
+    ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
         let association = association.clone();
         let user_id = user_id.to_string();
         let device_id = device_id.to_string();
@@ -764,8 +762,7 @@ impl AiotDeviceRepository for SqlxDeviceRepository {
                     }
                 }
             })
-            .ok()
-            .flatten()
+            .map_err(map_device_sql_error)
     }
 
     fn list_device_ids_for_rollout(
@@ -826,7 +823,9 @@ impl AiotDeviceRepository for SqlxDeviceRepository {
         &self,
         command: AiotDeviceUpdateCommand,
     ) -> Result<AiotDeviceRecord, AiotDeviceRepositoryError> {
-        let Some(mut existing) = self.get_device(&command.association, &command.device_id) else {
+        let Some(mut existing) = self
+            .get_device(&command.association, &command.device_id)?
+        else {
             return Err(AiotDeviceRepositoryError::NotFound);
         };
         if let Some(display_name) = command.display_name {
@@ -851,7 +850,7 @@ impl AiotDeviceRepository for SqlxDeviceRepository {
         association: &AiotStorageAssociation,
         device_id: &str,
     ) -> Result<(), AiotDeviceRepositoryError> {
-        if self.get_device(association, device_id).is_none() {
+        if self.get_device(association, device_id)?.is_none() {
             return Err(AiotDeviceRepositoryError::NotFound);
         }
         let batch = self

@@ -124,6 +124,7 @@ impl AiotCatalogRepositoryHandle {
         if let Some(store) = &self.store {
             if store
                 .get_entity(&association, ENTITY_PRODUCT, &payload.product_id)
+                .map_err(|_| AiotCatalogRepositoryError::StorageFailure)?
                 .is_some()
             {
                 return Err(AiotCatalogRepositoryError::DuplicateProductId);
@@ -153,13 +154,18 @@ impl AiotCatalogRepositoryHandle {
         &self,
         association: &AiotStorageAssociation,
         product_id: &str,
-    ) -> Option<AiotProductRecord> {
+    ) -> Result<Option<AiotProductRecord>, AiotCatalogRepositoryError> {
         if let Some(store) = &self.store {
             return store
                 .get_entity(association, ENTITY_PRODUCT, product_id)
-                .and_then(|entity| parse_product_record(&entity.payload_json));
+                .map_err(|_| AiotCatalogRepositoryError::StorageFailure)?
+                .map(|entity| {
+                    parse_product_record(&entity.payload_json)
+                        .ok_or(AiotCatalogRepositoryError::StorageFailure)
+                })
+                .transpose()?;
         }
-        self.memory.get_product(association, product_id)
+        Ok(self.memory.get_product(association, product_id))
     }
 
     pub fn list_products_page(
@@ -220,7 +226,7 @@ impl AiotCatalogRepositoryHandle {
         payload: AiotProductUpdatePayload,
     ) -> Result<AiotProductRecord, AiotCatalogRepositoryError> {
         if let Some(store) = &self.store {
-            let Some(mut record) = self.get_product(&association, product_id) else {
+            let Some(mut record) = self.get_product(&association, product_id)? else {
                 return Err(AiotCatalogRepositoryError::ProductNotFound);
             };
             if let Some(display_name) = payload.display_name {
@@ -282,6 +288,7 @@ impl AiotCatalogRepositoryHandle {
                     ENTITY_HARDWARE_PROFILE,
                     &payload.hardware_profile_id,
                 )
+                .map_err(|_| AiotCatalogRepositoryError::StorageFailure)?
                 .is_some()
             {
                 return Err(AiotCatalogRepositoryError::DuplicateHardwareProfileId);
@@ -313,14 +320,20 @@ impl AiotCatalogRepositoryHandle {
         &self,
         association: &AiotStorageAssociation,
         hardware_profile_id: &str,
-    ) -> Option<AiotHardwareProfileRecord> {
+    ) -> Result<Option<AiotHardwareProfileRecord>, AiotCatalogRepositoryError> {
         if let Some(store) = &self.store {
             return store
                 .get_entity(association, ENTITY_HARDWARE_PROFILE, hardware_profile_id)
-                .and_then(|entity| parse_hardware_profile_record(&entity.payload_json));
+                .map_err(|_| AiotCatalogRepositoryError::StorageFailure)?
+                .map(|entity| {
+                    parse_hardware_profile_record(&entity.payload_json)
+                        .ok_or(AiotCatalogRepositoryError::StorageFailure)
+                })
+                .transpose()?;
         }
-        self.memory
-            .get_hardware_profile(association, hardware_profile_id)
+        Ok(self
+            .memory
+            .get_hardware_profile(association, hardware_profile_id))
     }
 
     pub fn list_hardware_profiles_page(
@@ -347,7 +360,7 @@ impl AiotCatalogRepositoryHandle {
         payload: AiotHardwareProfileUpdatePayload,
     ) -> Result<AiotHardwareProfileRecord, AiotCatalogRepositoryError> {
         if let Some(store) = &self.store {
-            let Some(mut record) = self.get_hardware_profile(&association, hardware_profile_id)
+            let Some(mut record) = self.get_hardware_profile(&association, hardware_profile_id)?
             else {
                 return Err(AiotCatalogRepositoryError::HardwareProfileNotFound);
             };
@@ -413,6 +426,7 @@ impl AiotCatalogRepositoryHandle {
                     ENTITY_PROTOCOL_PROFILE,
                     &payload.protocol_profile_id,
                 )
+                .map_err(|_| AiotCatalogRepositoryError::StorageFailure)?
                 .is_some()
             {
                 return Err(AiotCatalogRepositoryError::DuplicateProtocolProfileId);
@@ -443,14 +457,20 @@ impl AiotCatalogRepositoryHandle {
         &self,
         association: &AiotStorageAssociation,
         protocol_profile_id: &str,
-    ) -> Option<AiotProtocolProfileRecord> {
+    ) -> Result<Option<AiotProtocolProfileRecord>, AiotCatalogRepositoryError> {
         if let Some(store) = &self.store {
             return store
                 .get_entity(association, ENTITY_PROTOCOL_PROFILE, protocol_profile_id)
-                .and_then(|entity| parse_protocol_profile_record(&entity.payload_json));
+                .map_err(|_| AiotCatalogRepositoryError::StorageFailure)?
+                .map(|entity| {
+                    parse_protocol_profile_record(&entity.payload_json)
+                        .ok_or(AiotCatalogRepositoryError::StorageFailure)
+                })
+                .transpose()?;
         }
-        self.memory
-            .get_protocol_profile(association, protocol_profile_id)
+        Ok(self
+            .memory
+            .get_protocol_profile(association, protocol_profile_id))
     }
 
     pub fn list_protocol_profiles_page(
@@ -477,7 +497,7 @@ impl AiotCatalogRepositoryHandle {
         payload: AiotProtocolProfileUpdatePayload,
     ) -> Result<AiotProtocolProfileRecord, AiotCatalogRepositoryError> {
         if let Some(store) = &self.store {
-            let Some(mut record) = self.get_protocol_profile(&association, protocol_profile_id)
+            let Some(mut record) = self.get_protocol_profile(&association, protocol_profile_id)?
             else {
                 return Err(AiotCatalogRepositoryError::ProtocolProfileNotFound);
             };
@@ -540,6 +560,7 @@ impl AiotCatalogRepositoryHandle {
                     ENTITY_CAPABILITY_MODEL,
                     &payload.capability_model_id,
                 )
+                .map_err(|_| AiotCatalogRepositoryError::StorageFailure)?
                 .is_some()
             {
                 return Err(AiotCatalogRepositoryError::DuplicateCapabilityModelId);
@@ -569,14 +590,20 @@ impl AiotCatalogRepositoryHandle {
         &self,
         association: &AiotStorageAssociation,
         capability_model_id: &str,
-    ) -> Option<AiotCapabilityModelRecord> {
+    ) -> Result<Option<AiotCapabilityModelRecord>, AiotCatalogRepositoryError> {
         if let Some(store) = &self.store {
             return store
                 .get_entity(association, ENTITY_CAPABILITY_MODEL, capability_model_id)
-                .and_then(|entity| parse_capability_model_record(&entity.payload_json));
+                .map_err(|_| AiotCatalogRepositoryError::StorageFailure)?
+                .map(|entity| {
+                    parse_capability_model_record(&entity.payload_json)
+                        .ok_or(AiotCatalogRepositoryError::StorageFailure)
+                })
+                .transpose()?;
         }
-        self.memory
-            .get_capability_model(association, capability_model_id)
+        Ok(self
+            .memory
+            .get_capability_model(association, capability_model_id))
     }
 
     pub fn get_seed_capability_model(
@@ -610,7 +637,7 @@ impl AiotCatalogRepositoryHandle {
         payload: AiotCapabilityModelUpdatePayload,
     ) -> Result<AiotCapabilityModelRecord, AiotCatalogRepositoryError> {
         if let Some(store) = &self.store {
-            let Some(mut record) = self.get_capability_model(&association, capability_model_id)
+            let Some(mut record) = self.get_capability_model(&association, capability_model_id)?
             else {
                 return Err(AiotCatalogRepositoryError::CapabilityModelNotFound);
             };
@@ -758,13 +785,15 @@ impl AiotFirmwareRepositoryHandle {
         &self,
         association: &AiotStorageAssociation,
         artifact_id: &str,
-    ) -> Option<AiotFirmwareArtifactRecord> {
+    ) -> Result<Option<AiotFirmwareArtifactRecord>, AiotFirmwareRepositoryError> {
         if let Some(store) = &self.store {
             return store
                 .get_entity(association, ENTITY_FIRMWARE_ARTIFACT, artifact_id)
-                .and_then(|entity| parse_firmware_artifact(&entity.payload_json));
+                .map_err(|_| AiotFirmwareRepositoryError::StorageFailure)?
+                .map(|entity| parse_firmware_artifact(&entity.payload_json))
+                .transpose();
         }
-        self.memory.get_artifact(association, artifact_id)
+        Ok(self.memory.get_artifact(association, artifact_id))
     }
 
     pub fn update_artifact(
@@ -774,7 +803,7 @@ impl AiotFirmwareRepositoryHandle {
         payload: AiotFirmwareArtifactUpdatePayload,
     ) -> Result<AiotFirmwareArtifactRecord, AiotFirmwareRepositoryError> {
         if let Some(store) = &self.store {
-            let Some(mut record) = self.get_artifact(&association, artifact_id) else {
+            let Some(mut record) = self.get_artifact(&association, artifact_id)? else {
                 return Err(AiotFirmwareRepositoryError::ArtifactNotFound);
             };
             apply_firmware_artifact_update(&mut record, payload);
@@ -814,7 +843,7 @@ impl AiotFirmwareRepositoryHandle {
     ) -> Result<AiotFirmwareRolloutRecord, AiotFirmwareRepositoryError> {
         if let Some(store) = &self.store {
             if self
-                .get_artifact(&association, &payload.artifact_id)
+                .get_artifact(&association, &payload.artifact_id)?
                 .is_none()
             {
                 return Err(AiotFirmwareRepositoryError::InvalidReference);
@@ -914,13 +943,15 @@ impl AiotFirmwareRepositoryHandle {
         &self,
         association: &AiotStorageAssociation,
         rollout_id: &str,
-    ) -> Option<AiotFirmwareRolloutRecord> {
+    ) -> Result<Option<AiotFirmwareRolloutRecord>, AiotFirmwareRepositoryError> {
         if let Some(store) = &self.store {
             return store
                 .get_entity(association, ENTITY_FIRMWARE_ROLLOUT, rollout_id)
-                .and_then(|entity| parse_firmware_rollout(&entity.payload_json));
+                .map_err(|_| AiotFirmwareRepositoryError::StorageFailure)?
+                .map(|entity| parse_firmware_rollout(&entity.payload_json))
+                .transpose();
         }
-        self.memory.get_rollout(association, rollout_id)
+        Ok(self.memory.get_rollout(association, rollout_id))
     }
 
     pub fn update_rollout(
@@ -930,7 +961,7 @@ impl AiotFirmwareRepositoryHandle {
         payload: AiotFirmwareRolloutUpdatePayload,
     ) -> Result<AiotFirmwareRolloutRecord, AiotFirmwareRepositoryError> {
         if let Some(store) = &self.store {
-            let Some(mut record) = self.get_rollout(&association, rollout_id) else {
+            let Some(mut record) = self.get_rollout(&association, rollout_id)? else {
                 return Err(AiotFirmwareRepositoryError::RolloutNotFound);
             };
             if let Some(target_policy_json) = payload.target_policy_json {

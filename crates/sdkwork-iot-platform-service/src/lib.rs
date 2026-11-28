@@ -1782,6 +1782,7 @@ impl AiotApiServer {
         self.ensure_standard_catalog_seeded(&association);
         self.catalog_repository
             .get_product(&association, product_id)
+            .map_err(catalog_repository_error_to_response)?
             .ok_or_else(|| product_not_found_response(product_id))
     }
 
@@ -1840,6 +1841,7 @@ impl AiotApiServer {
         self.ensure_standard_catalog_seeded(&association);
         self.catalog_repository
             .get_hardware_profile(&association, hardware_profile_id)
+            .map_err(catalog_repository_error_to_response)?
             .ok_or_else(|| hardware_profile_not_found_response(hardware_profile_id))
     }
 
@@ -1898,6 +1900,7 @@ impl AiotApiServer {
         self.ensure_standard_catalog_seeded(&association);
         self.catalog_repository
             .get_protocol_profile(&association, protocol_profile_id)
+            .map_err(catalog_repository_error_to_response)?
             .ok_or_else(|| protocol_profile_not_found_response(protocol_profile_id))
     }
 
@@ -1944,6 +1947,7 @@ impl AiotApiServer {
         self.ensure_standard_catalog_seeded(&association);
         self.catalog_repository
             .get_capability_model(&association, capability_model_id)
+            .map_err(catalog_repository_error_to_response)?
             .ok_or_else(|| capability_model_not_found_response(capability_model_id))
     }
 
@@ -2127,9 +2131,10 @@ impl AiotApiServer {
     ) -> Result<AiotDeviceRecord, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
         let owner = Self::owner_scope_for_context(context)?;
-        if let Some(device) =
-            self.device_repository
-                .get_device_by_owner(&association, &owner, device_id)
+        if let Some(device) = self
+            .device_repository
+            .get_device_by_owner(&association, &owner, device_id)
+            .map_err(device_repository_error_to_response)?
         {
             return Ok(device);
         }
@@ -2138,6 +2143,7 @@ impl AiotApiServer {
         // but never devices owned by another user.
         self.device_repository
             .get_device(&association, device_id)
+            .map_err(device_repository_error_to_response)?
             .filter(|device| device.owner_type == "device")
             .ok_or_else(|| device_not_found_response(device_id))
     }
@@ -2155,13 +2161,14 @@ impl AiotApiServer {
     ) -> Result<AiotDeviceRecord, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
         let owner = Self::owner_scope_for_context(context)?;
-        let Some(_) = self.device_repository.get_device_for_user_scope(
-            &association,
-            &owner.owner_id,
-            device_id,
-        ) else {
+        if self
+            .device_repository
+            .get_device_for_user_scope(&association, &owner.owner_id, device_id)
+            .map_err(device_repository_error_to_response)?
+            .is_none()
+        {
             return Err(device_not_found_response(device_id));
-        };
+        }
 
         let display_name = match payload.display_name {
             Some(display_name) => {
@@ -2227,10 +2234,22 @@ impl AiotApiServer {
         &self,
         context: &AiotRequestContext,
         device_id: &str,
-    ) -> Option<AiotDeviceRecord> {
-        request_context_to_storage_association(context)
-            .ok()
-            .and_then(|association| self.device_repository.get_device(&association, device_id))
+    ) -> Result<Option<AiotDeviceRecord>, HttpResponse> {
+        let association = request_context_to_storage_association(context)?;
+        self.device_repository
+            .get_device(&association, device_id)
+            .map_err(device_repository_error_to_response)
+    }
+
+    fn require_device(
+        &self,
+        association: &AiotStorageAssociation,
+        device_id: &str,
+    ) -> Result<AiotDeviceRecord, HttpResponse> {
+        self.device_repository
+            .get_device(association, device_id)
+            .map_err(device_repository_error_to_response)?
+            .ok_or_else(|| device_not_found_response(device_id))
     }
 
     fn update_device(
@@ -2355,13 +2374,7 @@ impl AiotApiServer {
         params: OffsetListPageParams,
     ) -> Result<AiotOffsetListResult<AiotDeviceSessionRecord>, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        if self
-            .device_repository
-            .get_device(&association, device_id)
-            .is_none()
-        {
-            return Err(device_not_found_response(device_id));
-        }
+        self.require_device(&association, device_id)?;
 
         self.device_session_repository
             .list_sessions(&association, device_id, params)
@@ -2375,13 +2388,7 @@ impl AiotApiServer {
         session_id: &str,
     ) -> Result<(), HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        if self
-            .device_repository
-            .get_device(&association, device_id)
-            .is_none()
-        {
-            return Err(device_not_found_response(device_id));
-        }
+        self.require_device(&association, device_id)?;
         let disconnected = self
             .device_session_repository
             .disconnect_session(&association, device_id, session_id)
@@ -2399,10 +2406,7 @@ impl AiotApiServer {
         params: OffsetListPageParams,
     ) -> Result<AiotOffsetListResult<AiotDeviceCapabilityRecord>, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        let device = self
-            .device_repository
-            .get_device(&association, device_id)
-            .ok_or_else(|| device_not_found_response(device_id))?;
+        let device = self.require_device(&association, device_id)?;
 
         let product = self.get_product(context, &device.product_id)?;
         let capability_model =
@@ -2451,13 +2455,7 @@ impl AiotApiServer {
         payload: AiotTwinUpdatePayload,
     ) -> Result<AiotDeviceTwinSnapshot, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        if self
-            .device_repository
-            .get_device(&association, device_id)
-            .is_none()
-        {
-            return Err(device_not_found_response(device_id));
-        }
+        self.require_device(&association, device_id)?;
 
         let mut latest = self
             .twin_repository
@@ -2494,6 +2492,14 @@ impl AiotApiServer {
         let device = self
             .device_repository
             .get_device(&association, device_id)
+            .map_err(|error| match error {
+                AiotDeviceRepositoryError::NotFound => {
+                    AiotDeviceSettingsError::DeviceNotFound(device_id.to_string())
+                }
+                _ => AiotDeviceSettingsError::Repository(
+                    AiotDeviceSettingsRepositoryError::StorageFailure,
+                ),
+            })?
             .ok_or_else(|| AiotDeviceSettingsError::DeviceNotFound(device_id.to_string()))?;
         let product = self
             .get_product(context, &device.product_id)
@@ -2501,7 +2507,7 @@ impl AiotApiServer {
         let capability_model = self
             .get_capability_model(context, &product.default_capability_model_id)
             .map_err(AiotDeviceSettingsError::Context)?;
-        let record = self.device_settings_repository.get(&association, device_id);
+        let record = self.device_settings_repository.get(&association, device_id)?;
         let resolution = resolve_recorded_settings(&capability_model.settings, &record).map_err(
             |violations| AiotDeviceSettingsError::StoredOverridesInvalid {
                 device_settings: violations,
@@ -2579,13 +2585,7 @@ impl AiotApiServer {
         params: OffsetListPageParams,
     ) -> Result<AiotOffsetListResult<AiotDeviceSettingsHistoryEntry>, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        if self
-            .device_repository
-            .get_device(&association, device_id)
-            .is_none()
-        {
-            return Err(device_not_found_response(device_id));
-        }
+        self.require_device(&association, device_id)?;
         let entries = self
             .device_settings_repository
             .list_history_page(&association, device_id, params)
@@ -2800,13 +2800,7 @@ impl AiotApiServer {
         params: OffsetListPageParams,
     ) -> Result<AiotOffsetListResult<AiotDeviceCredentialRecord>, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        if self
-            .device_repository
-            .get_device(&association, device_id)
-            .is_none()
-        {
-            return Err(device_not_found_response(device_id));
-        }
+        self.require_device(&association, device_id)?;
         let credentials =
             self.credential_repository
                 .list_credentials(&association, device_id, params)?;
@@ -2820,13 +2814,7 @@ impl AiotApiServer {
         payload: AiotCredentialCreatePayload,
     ) -> Result<AiotDeviceCredentialRecord, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        if self
-            .device_repository
-            .get_device(&association, device_id)
-            .is_none()
-        {
-            return Err(device_not_found_response(device_id));
-        }
+        self.require_device(&association, device_id)?;
 
         self.credential_repository.create_credential(
             association,
@@ -2845,13 +2833,7 @@ impl AiotApiServer {
         credential_id: &str,
     ) -> Result<AiotDeviceCredentialRecord, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        if self
-            .device_repository
-            .get_device(&association, device_id)
-            .is_none()
-        {
-            return Err(device_not_found_response(device_id));
-        }
+        self.require_device(&association, device_id)?;
         self.credential_repository
             .get_credential(&association, device_id, credential_id)
             .ok_or_else(|| credential_not_found_response(credential_id))
@@ -2864,13 +2846,7 @@ impl AiotApiServer {
         credential_id: &str,
     ) -> Result<(), HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        if self
-            .device_repository
-            .get_device(&association, device_id)
-            .is_none()
-        {
-            return Err(device_not_found_response(device_id));
-        }
+        self.require_device(&association, device_id)?;
 
         self.credential_repository
             .delete_credential(&association, device_id, credential_id)
@@ -2883,13 +2859,7 @@ impl AiotApiServer {
         command_id: &str,
     ) -> Result<AiotCommandRecord, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        if self
-            .device_repository
-            .get_device(&association, device_id)
-            .is_none()
-        {
-            return Err(device_not_found_response(device_id));
-        }
+        self.require_device(&association, device_id)?;
         self.command_repository
             .cancel_command(&association, device_id, command_id)
             .map_err(command_repository_error_to_response)?
@@ -2926,6 +2896,7 @@ impl AiotApiServer {
         let association = request_context_to_storage_association(context)?;
         self.firmware_repository
             .get_artifact(&association, artifact_id)
+            .map_err(firmware_repository_error_to_response)?
             .ok_or_else(|| firmware_artifact_not_found_response(artifact_id))
     }
 
@@ -2994,6 +2965,7 @@ impl AiotApiServer {
         let association = request_context_to_storage_association(context)?;
         self.firmware_repository
             .get_rollout(&association, rollout_id)
+            .map_err(firmware_repository_error_to_response)?
             .ok_or_else(|| firmware_rollout_not_found_response(rollout_id))
     }
 
@@ -3981,8 +3953,9 @@ pub fn handle_resolved_api_request(
             };
             let device_id = device_id.as_deref().unwrap_or("unknown-device");
             match server.get_device(context, device_id) {
-                Some(device) => standard_device_response(request, HttpStatus::Ok, &device),
-                None => device_not_found_response(device_id),
+                Ok(Some(device)) => standard_device_response(request, HttpStatus::Ok, &device),
+                Ok(None) => device_not_found_response(device_id),
+                Err(problem) => problem,
             }
         }
         (AiotApiSurface::App, "devices.retrieve") => {
@@ -4050,16 +4023,16 @@ pub fn handle_resolved_api_request(
                     );
                 }
             };
-            if server
-                .device_repository
-                .get_device(&association, device_id)
-                .is_none()
-            {
-                return problem_detail_from_request(
-                    request,
-                    "api.device.not_found",
-                    format!("Device {device_id} was not found"),
-                );
+            match server.device_repository.get_device(&association, device_id) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return problem_detail_from_request(
+                        request,
+                        "api.device.not_found",
+                        format!("Device {device_id} was not found"),
+                    );
+                }
+                Err(error) => return device_repository_error_to_response(error),
             }
             match server
                 .device_hardware_tool_source
@@ -4108,16 +4081,16 @@ pub fn handle_resolved_api_request(
                     );
                 }
             };
-            if server
-                .device_repository
-                .get_device(&association, device_id)
-                .is_none()
-            {
-                return problem_detail_from_request(
-                    request,
-                    "api.device.not_found",
-                    format!("Device {device_id} was not found"),
-                );
+            match server.device_repository.get_device(&association, device_id) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return problem_detail_from_request(
+                        request,
+                        "api.device.not_found",
+                        format!("Device {device_id} was not found"),
+                    );
+                }
+                Err(error) => return device_repository_error_to_response(error),
             }
             let payload = match device_hardware_tool_call_payload_from_request(request) {
                 Ok(payload) => payload,
