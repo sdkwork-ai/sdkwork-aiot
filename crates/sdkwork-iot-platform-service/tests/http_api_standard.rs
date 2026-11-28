@@ -739,7 +739,7 @@ fn events_routes_return_typed_event_collections_with_media_resource_identity() {
     assert!(admin_response.contains(r#""kind":"audio""#));
     assert!(admin_response.contains(r#""source":"object_storage""#));
     let admin_json = response_body_json(&admin_response);
-    let media = &admin_json["data"][0]["media"];
+    let media = &admin_json["data"]["items"][0]["media"];
     assert_eq!(media["id"], "media-res-001");
     assert!(media.get("objectBlobId").is_none());
     assert!(media.get("bucketId").is_none());
@@ -804,7 +804,7 @@ fn command_routes_return_typed_command_payloads_with_media_resource_fields() {
     assert!(list_response.contains(r#""requestMediaResourceId":"media-res-xyz""#));
     assert!(list_response.contains(r#""requestObjectBlobId":"obj-blob-xyz""#));
     let list_json = response_body_json(&list_response);
-    let request_media = &list_json["data"][0]["requestMedia"];
+    let request_media = &list_json["data"]["items"][0]["requestMedia"];
     assert_eq!(request_media["id"], "media-res-xyz");
     assert!(request_media.get("objectBlobId").is_none());
     assert!(request_media.get("bucketId").is_none());
@@ -3802,16 +3802,24 @@ fn standard_route_manifest_documents_match_route_contracts() {
             })
             .filter_map(|route| route.get("operationId").and_then(serde_json::Value::as_str))
             .collect::<std::collections::BTreeSet<_>>();
-        let expected = [
-            "devices.create",
-            "devices.update",
-            "devices.commands.create",
-            "devices.credentials.create",
-            "firmwareArtifacts.create",
-            "firmwareRollouts.create",
-        ]
-        .into_iter()
-        .collect();
+        let expected = match surface {
+            AiotApiSurface::App => [
+                "devices.create",
+                "devices.update",
+                "devices.commands.create",
+            ]
+            .into_iter()
+            .collect(),
+            AiotApiSurface::Admin => [
+                "devices.create",
+                "devices.update",
+                "devices.credentials.create",
+                "firmwareArtifacts.create",
+                "firmwareRollouts.create",
+            ]
+            .into_iter()
+            .collect(),
+        };
         assert_eq!(idempotent_operations, expected);
     }
 }

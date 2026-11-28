@@ -117,6 +117,7 @@ impl sdkwork_aiot_device_edge_runtime::XiaozhiSimulatorMcpToolPolicy for DenyAll
 }
 
 #[test]
+#[serial_test::serial]
 fn standard_device_edge_server_mounts_xiaozhi_ota_compatibility_route() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
 
@@ -133,6 +134,7 @@ fn standard_device_edge_server_mounts_xiaozhi_ota_compatibility_route() {
 }
 
 #[test]
+#[serial_test::serial]
 fn standard_device_edge_server_uses_plain_ws_for_local_xiaozhi_ota_debugging() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
 
@@ -147,6 +149,7 @@ fn standard_device_edge_server_uses_plain_ws_for_local_xiaozhi_ota_debugging() {
 }
 
 #[test]
+#[serial_test::serial]
 fn standard_device_edge_server_can_publish_udp_crypto_profile_in_ota_response() {
     let _guard = EnvGuard::set_all_locked(&[
         ("SDKWORK_AIOT_XIAOZHI_MQTT_UDP_SERVER", Some("127.0.0.1")),
@@ -175,6 +178,7 @@ fn standard_device_edge_server_can_publish_udp_crypto_profile_in_ota_response() 
 }
 
 #[test]
+#[serial_test::serial]
 fn standard_device_edge_server_supports_pluggable_activation_verifier_and_ota_provider() {
     test_env::setup();
     #[derive(Debug)]
@@ -226,6 +230,7 @@ fn standard_device_edge_server_supports_pluggable_activation_verifier_and_ota_pr
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_session_hello_reply_contains_udp_profile_and_session_coordinates() {
     let _guard = EnvGuard::set_all_locked(&[
         ("SDKWORK_AIOT_XIAOZHI_MQTT_UDP_SERVER", Some("127.0.0.1")),
@@ -261,6 +266,7 @@ fn xiaozhi_mqtt_session_hello_reply_contains_udp_profile_and_session_coordinates
 }
 
 #[test]
+#[serial_test::serial]
 fn standard_device_edge_server_mounts_xiaozhi_activation_pending_route() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
 
@@ -275,6 +281,7 @@ fn standard_device_edge_server_mounts_xiaozhi_activation_pending_route() {
 }
 
 #[test]
+#[serial_test::serial]
 fn standard_device_edge_server_mounts_xiaozhi_ota_activate_alias_route() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
 
@@ -289,6 +296,7 @@ fn standard_device_edge_server_mounts_xiaozhi_ota_activate_alias_route() {
 }
 
 #[test]
+#[serial_test::serial]
 fn standard_device_edge_server_accepts_activation_with_issued_challenge_and_rejects_replay() {
     let _guard = EnvGuard::set_all_locked(&[
         (
@@ -338,6 +346,7 @@ fn standard_device_edge_server_accepts_activation_with_issued_challenge_and_reje
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_ota_fails_closed_when_activation_challenge_registration_fails() {
     test_env::setup();
     let _guard = EnvGuard::set_all_locked(&[
@@ -401,6 +410,7 @@ fn xiaozhi_ota_fails_closed_when_activation_challenge_registration_fails() {
 }
 
 #[test]
+#[serial_test::serial]
 fn standard_device_edge_server_strict_v2_activation_requires_algorithm_and_serial_alignment() {
     let _guard = EnvGuard::set_all_locked(&[
         (
@@ -457,6 +467,7 @@ fn standard_device_edge_server_strict_v2_activation_requires_algorithm_and_seria
 }
 
 #[test]
+#[serial_test::serial]
 fn standard_device_edge_server_strict_v2_activation_keeps_legacy_non_v2_path() {
     let _guard = EnvGuard::set_all_locked(&[
         (
@@ -492,6 +503,7 @@ fn standard_device_edge_server_strict_v2_activation_keeps_legacy_non_v2_path() {
 }
 
 #[test]
+#[serial_test::serial]
 fn standard_device_edge_server_rejects_expired_activation_challenge() {
     let _guard = EnvGuard::set_all_locked(&[
         (
@@ -527,6 +539,7 @@ fn standard_device_edge_server_rejects_expired_activation_challenge() {
 }
 
 #[test]
+#[serial_test::serial]
 fn standard_device_edge_server_persists_activation_challenge_when_registry_path_is_configured() {
     let registry_path = unique_temp_file_path("xiaozhi-activation-registry", "state");
     let registry_path_text = registry_path.to_string_lossy().into_owned();
@@ -573,6 +586,7 @@ fn standard_device_edge_server_persists_activation_challenge_when_registry_path_
 }
 
 #[test]
+#[serial_test::serial]
 fn file_backed_activation_registry_keeps_state_across_two_concurrent_servers() {
     let registry_path = unique_temp_file_path("xiaozhi-activation-registry-concurrent", "state");
     let registry_path_text = registry_path.to_string_lossy().into_owned();
@@ -632,6 +646,7 @@ fn file_backed_activation_registry_keeps_state_across_two_concurrent_servers() {
 }
 
 #[test]
+#[serial_test::serial]
 fn sqlite_activation_registry_keeps_state_across_two_concurrent_servers() {
     let registry_path =
         unique_temp_file_path("xiaozhi-activation-registry-sqlite-concurrent", "db");
@@ -694,6 +709,7 @@ fn sqlite_activation_registry_keeps_state_across_two_concurrent_servers() {
 }
 
 #[test]
+#[serial_test::serial]
 fn standard_device_edge_server_builder_accepts_injected_mcp_tool_provider() {
     test_env::setup();
     #[derive(Debug)]
@@ -757,6 +773,7 @@ fn standard_device_edge_server_builder_accepts_injected_mcp_tool_provider() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_reply_with_options_uses_injected_provider() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -789,6 +806,7 @@ fn xiaozhi_websocket_session_reply_with_options_uses_injected_provider() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_reply_with_options_surfaces_invoker_error() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -823,6 +841,7 @@ fn xiaozhi_websocket_session_reply_with_options_surfaces_invoker_error() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_reply_with_options_passes_invocation_context() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -856,6 +875,7 @@ fn xiaozhi_websocket_session_reply_with_options_passes_invocation_context() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_reply_with_options_surfaces_policy_rejection() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -891,6 +911,7 @@ fn xiaozhi_websocket_session_reply_with_options_surfaces_policy_rejection() {
 }
 
 #[test]
+#[serial_test::serial]
 fn proactive_speak_uses_the_negotiated_binary_protocol_version() {
     let request = parse_http_request_bytes(
         b"GET /iot/xiaozhi/ws?protocol_version=3&device_id=dev-001&client_id=browser-001 HTTP/1.1\r\nHost: domain\r\nProtocol-Version: 3\r\n\r\n",
@@ -914,6 +935,7 @@ fn proactive_speak_uses_the_negotiated_binary_protocol_version() {
 }
 
 #[test]
+#[serial_test::serial]
 fn standard_options_include_kernel_speech_pipeline_when_configured() {
     if std::env::var("SDKWORK_AIOT_KERNEL_OPTIONS_TEST_CHILD").as_deref() != Ok("1") {
         let output = Command::new(std::env::current_exe().expect("test executable"))
@@ -955,6 +977,7 @@ fn standard_options_include_kernel_speech_pipeline_when_configured() {
 }
 
 #[test]
+#[serial_test::serial]
 fn standard_device_edge_server_and_session_options_builder_propagates_mcp_provider() {
     test_env::setup();
     #[derive(Debug)]
@@ -1013,6 +1036,7 @@ fn standard_device_edge_server_and_session_options_builder_propagates_mcp_provid
 }
 
 #[test]
+#[serial_test::serial]
 fn standard_device_edge_server_enforces_xiaozhi_activation_post_method() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
 
@@ -1027,6 +1051,7 @@ fn standard_device_edge_server_enforces_xiaozhi_activation_post_method() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_replies_to_browser_simulator_hello_with_server_hello() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -1058,6 +1083,7 @@ fn xiaozhi_websocket_session_replies_to_browser_simulator_hello_with_server_hell
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_reply_with_options_persists_protocol_storage_command() {
     use sdkwork_aiot_storage::{AiotStorageWriteKind, InMemoryProtocolIngestUnitOfWork};
 
@@ -1097,6 +1123,7 @@ fn xiaozhi_websocket_session_reply_with_options_persists_protocol_storage_comman
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_session_reply_with_options_persists_protocol_storage_command() {
     use sdkwork_aiot_storage::{AiotStorageWriteKind, InMemoryProtocolIngestUnitOfWork};
 
@@ -1130,6 +1157,7 @@ fn xiaozhi_mqtt_session_reply_with_options_persists_protocol_storage_command() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_acknowledges_listen_mcp_and_audio_frames() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -1234,6 +1262,7 @@ fn xiaozhi_websocket_session_acknowledges_listen_mcp_and_audio_frames() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_handles_control_frames_and_jsonrpc_string_ids() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -1270,6 +1299,7 @@ fn xiaozhi_websocket_session_handles_control_frames_and_jsonrpc_string_ids() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_mcp_initialize_returns_protocol_metadata() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -1296,6 +1326,7 @@ fn xiaozhi_websocket_session_mcp_initialize_returns_protocol_metadata() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_mcp_tools_list_honors_cursor_and_with_user_tools() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -1346,6 +1377,7 @@ fn xiaozhi_websocket_session_mcp_tools_list_honors_cursor_and_with_user_tools() 
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_mcp_tools_list_returns_error_for_unknown_cursor() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -1367,6 +1399,7 @@ fn xiaozhi_websocket_session_mcp_tools_list_returns_error_for_unknown_cursor() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_mcp_tools_call_returns_missing_valid_argument_error() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -1388,6 +1421,7 @@ fn xiaozhi_websocket_session_mcp_tools_call_returns_missing_valid_argument_error
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_mcp_tools_call_returns_external_style_range_errors() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -1421,6 +1455,7 @@ fn xiaozhi_websocket_session_mcp_tools_call_returns_external_style_range_errors(
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_mcp_tools_call_accepts_decimal_for_integer_argument() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -1456,6 +1491,7 @@ fn xiaozhi_websocket_session_mcp_tools_call_accepts_decimal_for_integer_argument
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_mcp_tools_call_honors_env_policy_rules() {
     let _guard = EnvGuard::set_all_locked(&[(
         "SDKWORK_AIOT_XIAOZHI_MCP_POLICY_RULES",
@@ -1482,6 +1518,7 @@ fn xiaozhi_websocket_session_mcp_tools_call_honors_env_policy_rules() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_mcp_tools_call_honors_numeric_argument_policy_rules() {
     let _guard = EnvGuard::set_all_locked(&[(
         "SDKWORK_AIOT_XIAOZHI_MCP_POLICY_RULES",
@@ -1521,6 +1558,7 @@ fn xiaozhi_websocket_session_mcp_tools_call_honors_numeric_argument_policy_rules
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_mcp_tools_call_honors_string_argument_policy_rules() {
     let _guard = EnvGuard::set_all_locked(&[(
         "SDKWORK_AIOT_XIAOZHI_MCP_POLICY_RULES",
@@ -1547,6 +1585,7 @@ fn xiaozhi_websocket_session_mcp_tools_call_honors_string_argument_policy_rules(
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_mcp_tools_call_returns_external_style_precondition_errors() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -1595,6 +1634,7 @@ fn xiaozhi_websocket_session_mcp_tools_call_returns_external_style_precondition_
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_loads_mcp_tools_from_config_file() {
     let tools_path = unique_temp_file_path("xiaozhi-simulator-tools", "json");
     fs::write(
@@ -1692,6 +1732,7 @@ fn xiaozhi_websocket_session_loads_mcp_tools_from_config_file() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_session_reply_generates_udp_hello_and_mcp_init() {
     let _guard = EnvGuard::set_all_locked(&[
         ("SDKWORK_AIOT_XIAOZHI_MQTT_UDP_SERVER", Some("127.0.0.1")),
@@ -1728,6 +1769,7 @@ fn xiaozhi_mqtt_session_reply_generates_udp_hello_and_mcp_init() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_session_reply_ignores_goodbye_for_mismatched_session_id() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let session = XiaozhiMqttUdpSession {
@@ -1755,6 +1797,7 @@ fn xiaozhi_mqtt_session_reply_ignores_goodbye_for_mismatched_session_id() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_session_reply_listen_includes_udp_audio_downlink() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let session = XiaozhiMqttUdpSession {
@@ -1782,6 +1825,7 @@ fn xiaozhi_mqtt_session_reply_listen_includes_udp_audio_downlink() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_session_reply_marks_goodbye_as_channel_close() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let session = XiaozhiMqttUdpSession {
@@ -1812,6 +1856,7 @@ fn xiaozhi_mqtt_session_reply_marks_goodbye_as_channel_close() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_session_reply_with_options_uses_injected_provider() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let options = XiaozhiSessionOptions::from_mcp_tool_provider(Arc::new(
@@ -1852,6 +1897,7 @@ fn xiaozhi_mqtt_session_reply_with_options_uses_injected_provider() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_session_reply_with_options_surfaces_invoker_error() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let options = XiaozhiSessionOptions::from_mcp_tool_provider_and_invoker(
@@ -1894,6 +1940,7 @@ fn xiaozhi_mqtt_session_reply_with_options_surfaces_invoker_error() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_session_reply_with_options_passes_invocation_context() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let options = XiaozhiSessionOptions::from_mcp_tool_provider_and_invoker(
@@ -1934,6 +1981,7 @@ fn xiaozhi_mqtt_session_reply_with_options_passes_invocation_context() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_session_reply_with_options_surfaces_policy_rejection() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let options = XiaozhiSessionOptions::from_mcp_tool_provider_invoker_and_policy(
@@ -1977,6 +2025,7 @@ fn xiaozhi_mqtt_session_reply_with_options_surfaces_policy_rejection() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_session_reply_honors_boolean_argument_policy_rules() {
     let _guard = EnvGuard::set_all_locked(&[(
         "SDKWORK_AIOT_XIAOZHI_MCP_POLICY_RULES",
@@ -2010,6 +2059,7 @@ fn xiaozhi_mqtt_session_reply_honors_boolean_argument_policy_rules() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_session_reply_ignores_mcp_notifications() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let session = XiaozhiMqttUdpSession {
@@ -2035,6 +2085,7 @@ fn xiaozhi_mqtt_session_reply_ignores_mcp_notifications() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_session_reply_ignores_invalid_jsonrpc_mcp_payload() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let session = XiaozhiMqttUdpSession {
@@ -2060,6 +2111,7 @@ fn xiaozhi_mqtt_session_reply_ignores_invalid_jsonrpc_mcp_payload() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_session_reply_ignores_invalid_params_shape_for_mcp_payload() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let session = XiaozhiMqttUdpSession {
@@ -2085,6 +2137,7 @@ fn xiaozhi_mqtt_session_reply_ignores_invalid_params_shape_for_mcp_payload() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_session_reply_ignores_mcp_payload_without_method_result_or_error() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let session = XiaozhiMqttUdpSession {
@@ -2110,6 +2163,7 @@ fn xiaozhi_mqtt_session_reply_ignores_mcp_payload_without_method_result_or_error
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_udp_audio_decoder_uses_session_crypto_profile() {
     let session = XiaozhiMqttUdpSession {
         device_id: "dev-001".to_string(),
@@ -2134,6 +2188,7 @@ fn xiaozhi_mqtt_udp_audio_decoder_uses_session_crypto_profile() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_server_teardown_reply_emits_goodbye_and_closes_channel() {
     let reply = xiaozhi_mqtt_server_teardown_reply("dev-001-client-001");
 
@@ -2147,6 +2202,7 @@ fn xiaozhi_mqtt_server_teardown_reply_emits_goodbye_and_closes_channel() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_udp_uplink_speech_reply_generates_full_speech_cycle() {
     let mut session = XiaozhiMqttUdpSession {
         device_id: "dev-001".to_string(),
@@ -2183,6 +2239,7 @@ fn xiaozhi_mqtt_udp_uplink_speech_reply_generates_full_speech_cycle() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mqtt_session_reply_listen_detect_uses_wake_word_text() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let session = XiaozhiMqttUdpSession {
@@ -2211,6 +2268,7 @@ fn xiaozhi_mqtt_session_reply_listen_detect_uses_wake_word_text() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_listen_detect_uses_wake_word_text() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -2234,6 +2292,7 @@ fn xiaozhi_websocket_session_listen_detect_uses_wake_word_text() {
 }
 
 #[test]
+#[serial_test::serial]
 fn device_edge_serves_bridge_health_endpoint() {
     let bind_addr = reserve_local_bind_addr();
     let _edge_runtime = DeviceEdgeProcess::spawn(&bind_addr);
@@ -2254,6 +2313,7 @@ fn device_edge_serves_bridge_health_endpoint() {
 }
 
 #[test]
+#[serial_test::serial]
 fn device_edge_serves_bridge_sessions_endpoint_when_bridge_is_disabled() {
     let bind_addr = reserve_local_bind_addr();
     let _edge_runtime = DeviceEdgeProcess::spawn(&bind_addr);
@@ -2273,6 +2333,7 @@ fn device_edge_serves_bridge_sessions_endpoint_when_bridge_is_disabled() {
 }
 
 #[test]
+#[serial_test::serial]
 fn device_edge_bridge_session_disconnect_returns_disabled_when_bridge_is_off() {
     let bind_addr = reserve_local_bind_addr();
     let _edge_runtime = DeviceEdgeProcess::spawn(&bind_addr);
@@ -2293,6 +2354,7 @@ fn device_edge_bridge_session_disconnect_returns_disabled_when_bridge_is_off() {
 }
 
 #[test]
+#[serial_test::serial]
 fn device_edge_bridge_session_disconnect_returns_not_found_when_bridge_is_enabled() {
     let bind_addr = reserve_local_bind_addr();
     let _edge_runtime = DeviceEdgeProcess::spawn_with_env(
@@ -2316,6 +2378,7 @@ fn device_edge_bridge_session_disconnect_returns_not_found_when_bridge_is_enable
 }
 
 #[test]
+#[serial_test::serial]
 fn device_edge_serves_bridge_metrics_endpoint_with_activation_registry_metrics() {
     let bind_addr = reserve_local_bind_addr();
     let _edge_runtime = DeviceEdgeProcess::spawn(&bind_addr);
@@ -2339,6 +2402,7 @@ fn device_edge_serves_bridge_metrics_endpoint_with_activation_registry_metrics()
 }
 
 #[test]
+#[serial_test::serial]
 fn device_edge_serves_xiaozhi_mcp_policy_stats_endpoint() {
     let bind_addr = reserve_local_bind_addr();
     let _edge_runtime = DeviceEdgeProcess::spawn(&bind_addr);
@@ -2360,6 +2424,7 @@ fn device_edge_serves_xiaozhi_mcp_policy_stats_endpoint() {
 }
 
 #[test]
+#[serial_test::serial]
 fn device_edge_serves_xiaozhi_activation_registry_stats_endpoint() {
     let bind_addr = reserve_local_bind_addr();
     let _edge_runtime = DeviceEdgeProcess::spawn(&bind_addr);
@@ -2386,6 +2451,7 @@ fn device_edge_serves_xiaozhi_activation_registry_stats_endpoint() {
 }
 
 #[test]
+#[serial_test::serial]
 fn device_edge_serves_xiaozhi_activation_registry_metrics_endpoint() {
     let bind_addr = reserve_local_bind_addr();
     let _edge_runtime = DeviceEdgeProcess::spawn(&bind_addr);
@@ -2415,6 +2481,7 @@ fn device_edge_serves_xiaozhi_activation_registry_metrics_endpoint() {
 }
 
 #[test]
+#[serial_test::serial]
 fn device_edge_activation_registry_metrics_reflect_in_memory_backend_after_activation_flow() {
     let bind_addr = reserve_local_bind_addr();
     let _edge_runtime = DeviceEdgeProcess::spawn_with_env(
@@ -2476,6 +2543,7 @@ fn device_edge_activation_registry_metrics_reflect_in_memory_backend_after_activ
 }
 
 #[test]
+#[serial_test::serial]
 fn device_edge_activation_registry_metrics_reflect_file_backend_after_activation_flow() {
     let bind_addr = reserve_local_bind_addr();
     let registry_path = unique_temp_file_path("xiaozhi-activation-registry-metrics-file", "state");
@@ -2549,6 +2617,7 @@ fn device_edge_activation_registry_metrics_reflect_file_backend_after_activation
 }
 
 #[test]
+#[serial_test::serial]
 fn device_edge_activation_registry_metrics_reflect_sqlite_backend_after_activation_flow() {
     let bind_addr = reserve_local_bind_addr();
     let registry_path = unique_temp_file_path("xiaozhi-activation-registry-metrics-sqlite", "db");
@@ -2623,6 +2692,7 @@ fn device_edge_activation_registry_metrics_reflect_sqlite_backend_after_activati
 }
 
 #[test]
+#[serial_test::serial]
 fn device_edge_bridge_metrics_reflect_activation_registry_backend_after_activation_flow() {
     let bind_addr = reserve_local_bind_addr();
     let _edge_runtime = DeviceEdgeProcess::spawn_with_env(
@@ -2673,6 +2743,7 @@ fn device_edge_bridge_metrics_reflect_activation_registry_backend_after_activati
 }
 
 #[test]
+#[serial_test::serial]
 fn device_edge_activation_registry_stats_record_consume_miss_on_replay_attempt() {
     let bind_addr = reserve_local_bind_addr();
     let _edge_runtime = DeviceEdgeProcess::spawn_with_env(
@@ -2729,6 +2800,7 @@ fn device_edge_activation_registry_stats_record_consume_miss_on_replay_attempt()
 }
 
 #[test]
+#[serial_test::serial]
 fn device_edge_redis_registry_kind_without_url_falls_back_to_in_memory_backend() {
     let bind_addr = reserve_local_bind_addr();
     let _edge_runtime = DeviceEdgeProcess::spawn_with_env(
@@ -2781,6 +2853,7 @@ fn device_edge_redis_registry_kind_without_url_falls_back_to_in_memory_backend()
 }
 
 #[test]
+#[serial_test::serial]
 fn device_edge_redis_registry_round_trip_when_test_redis_url_is_configured() {
     let Some(redis_url) = std::env::var("SDKWORK_AIOT_DEVICE_EDGE_TEST_REDIS_URL").ok() else {
         return;
@@ -2853,6 +2926,7 @@ fn device_edge_redis_registry_round_trip_when_test_redis_url_is_configured() {
 }
 
 #[test]
+#[serial_test::serial]
 fn device_edge_accepts_new_http_requests_while_xiaozhi_websocket_is_open() {
     let bind_addr = reserve_local_bind_addr();
     let _edge_runtime = DeviceEdgeProcess::spawn(&bind_addr);
@@ -3071,6 +3145,7 @@ impl Drop for EnvGuard {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_device_token_valid_accepts_sqlite_stored_credentials_in_production_mode() {
     let _env = EnvGuard::set_all_locked(&[("SDKWORK_AIOT_DEV_MODE", None)]);
 
@@ -3119,6 +3194,7 @@ fn xiaozhi_device_token_valid_accepts_sqlite_stored_credentials_in_production_mo
 }
 
 #[test]
+#[serial_test::serial]
 fn rollout_aware_ota_provider_delivers_only_the_credential_scoped_firmware() {
     let _env = EnvGuard::set_all_locked(&[("SDKWORK_AIOT_DEV_MODE", None)]);
     let store = PersistedEntityRepository::new_in_memory().expect("repo");
@@ -3214,6 +3290,7 @@ fn rollout_aware_ota_provider_delivers_only_the_credential_scoped_firmware() {
 }
 
 #[test]
+#[serial_test::serial]
 fn rollout_aware_ota_provider_requires_authenticated_scope_for_catalog() {
     let _env = EnvGuard::set_all_locked(&[
         ("SDKWORK_AIOT_DEV_MODE", Some("1")),
@@ -3258,6 +3335,7 @@ fn rollout_aware_ota_provider_requires_authenticated_scope_for_catalog() {
 }
 
 #[test]
+#[serial_test::serial]
 fn internal_route_requires_token_when_dev_mode_disabled() {
     let _env = EnvGuard::set_all_locked(&[
         ("SDKWORK_AIOT_DEV_MODE", None),
@@ -3282,6 +3360,7 @@ fn internal_route_requires_token_when_dev_mode_disabled() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_device_token_rejects_missing_credential_in_non_dev_mode() {
     let _env = EnvGuard::set_all_locked(&[("SDKWORK_AIOT_DEV_MODE", None)]);
 
@@ -3297,6 +3376,7 @@ fn xiaozhi_device_token_rejects_missing_credential_in_non_dev_mode() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_listen_stop_action_decides_between_speech_and_playback_stop() {
     use sdkwork_aiot_device_edge_runtime::{xiaozhi_listen_stop_action, XiaozhiListenStopAction};
 
@@ -3319,6 +3399,7 @@ fn xiaozhi_listen_stop_action_decides_between_speech_and_playback_stop() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_listen_stop_without_audio_stops_playback() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -3361,6 +3442,7 @@ fn xiaozhi_websocket_session_listen_stop_without_audio_stops_playback() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_session_abort_stops_playback() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -3381,6 +3463,7 @@ fn xiaozhi_websocket_session_abort_stops_playback() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_websocket_mcp_discovery_pages_device_tools() {
     let server = standard_device_edge_server_for_test().expect("device edge server");
     let request = sdkwork_aiot_transport::parse_http_request_bytes(
@@ -3452,6 +3535,7 @@ fn extract_json_numeric_id(text: &str) -> u64 {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mcp_tool_invocation_correlates_device_response() {
     use std::time::Duration;
 
@@ -3528,6 +3612,7 @@ fn xiaozhi_mcp_tool_invocation_correlates_device_response() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mcp_tool_invocation_rejects_unknown_tools_and_offline_devices() {
     let session_id = "mcp-call-missing-session";
     sdkwork_aiot_device_edge_runtime::xiaozhi_mcp_clear_session(session_id);
@@ -3546,6 +3631,7 @@ fn xiaozhi_mcp_tool_invocation_rejects_unknown_tools_and_offline_devices() {
 }
 
 #[test]
+#[serial_test::serial]
 fn xiaozhi_mcp_tool_invocation_times_out_without_device_response() {
     let device_id = "dev-mcp-timeout-001";
     let session_id = "mcp-timeout-session-001";

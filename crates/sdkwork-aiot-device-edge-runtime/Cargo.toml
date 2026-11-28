@@ -27,3 +27,4 @@ redis = "0.28"
 
 [dev-dependencies]
 sdkwork-aiot-storage.workspace = true
+serial_test = "3.2"

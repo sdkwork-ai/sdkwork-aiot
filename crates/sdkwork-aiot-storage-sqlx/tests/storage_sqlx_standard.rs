@@ -21,6 +21,8 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+static SHARED_SQLITE_MEMORY_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[test]
 fn sqlite_device_and_settings_deletion_rolls_back_on_settings_failure() {
     let unique_suffix = SystemTime::now()
@@ -2000,6 +2002,7 @@ fn sqlite_credential_repository_verifies_hashed_bearer_tokens() {
 
 #[test]
 fn shared_sqlite_memory_uri_uses_one_schema_for_device_and_credential_repositories() {
+    let _guard = SHARED_SQLITE_MEMORY_TEST_LOCK.blocking_lock();
     use sdkwork_aiot_storage_sqlx::{
         CredentialCreateCommand, SqlxCredentialRepository, SqlxDeviceRepository,
         DEFAULT_SHARED_SQLITE_MEMORY_URI,
@@ -2045,6 +2048,7 @@ fn device_repository_open_uses_sdkwork_database_config() {
 
 #[tokio::test]
 async fn device_database_memory_pool_uses_sdkwork_database_sqlx() {
+    let _guard = SHARED_SQLITE_MEMORY_TEST_LOCK.lock().await;
     let pool = sdkwork_aiot_storage_sqlx::aiot_device_sqlite_memory_pool()
         .await
         .expect("memory pool");
