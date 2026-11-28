@@ -3,7 +3,7 @@
   "generator": "@sdkwork/sdk-generator",
   "sdk": {
     "name": "sdkwork-aiot-backend-sdk",
-    "version": "0.1.20",
+    "version": "0.1.21",
     "language": "typescript",
     "sdkType": "backend",
     "protocol": "http",
@@ -32,7 +32,7 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "2a63a524be6df602efdcd4d4cb9b31e5eba40c418782e02fe7d2382e5780ea4e"
+      "sha256": "812dc8944794e30999555f07e95a444d267e306fb8e6592a1173bcab130f4ed7"
     },
     {
       "path": "LICENSE",
@@ -40,7 +40,7 @@
     },
     {
       "path": "package.json",
-      "sha256": "37282f7a592fcbb9dd96bc338ad5429a66956f44df5bf4dc250e2e176fa5486d"
+      "sha256": "601be5bf5a00ffff72abdd82f330b04a42ca93676db1d26badc71f281771c811"
     },
     {
       "path": "README.md",
@@ -48,7 +48,7 @@
     },
     {
       "path": "sdkwork-sdk.json",
-      "sha256": "1104abb9a6a290fbca665bd330a53c70f6e3ec3cf64acef0d1afb2b8787dd1e8"
+      "sha256": "ff12e9ee8fafd7d1ddf73cbcd650db765f419aee1bf9176a6dbd8d9c6bfb36dc"
     },
     {
       "path": "src/api/base.ts",
@@ -60,7 +60,7 @@
     },
     {
       "path": "src/api/iot.ts",
-      "sha256": "48999a60691d3359e90432bbe046e237127da94fdbaf069f4922d143b410562a"
+      "sha256": "f4bf28deb6357b66fc01b4e8b555c51b242212db642665154da27f947e85658f"
     },
     {
       "path": "src/api/paths.ts",
@@ -200,7 +200,7 @@
     },
     {
       "path": "src/types/aiot-event-list-response.ts",
-      "sha256": "55c0a9dae989e46b646dd06176ac87eb3ddf65dd54e3edfc14a79e44e962f949"
+      "sha256": "16cd419ffb8efff754c63c6bca542fcb82a2b833a6427f87e4f869ec7707cb91"
     },
     {
       "path": "src/types/aiot-event.ts",

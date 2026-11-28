@@ -3,19 +3,21 @@
   "generator": "@sdkwork/sdk-generator",
   "sdk": {
     "name": "sdkwork-aiot-backend-sdk",
-    "version": "0.1.20",
+    "version": "0.1.21",
     "language": "typescript",
     "sdkType": "backend",
     "protocol": "http",
     "packageName": "@sdkwork/aiot-backend-sdk"
   },
-  "changeFingerprint": "0fa7ad46435afcef20241cbc3e4158a1b668a217a74a7cbe7e3733be22938364",
+  "changeFingerprint": "5f171d6faebb87755e05ffb5d4c71ac21446b1fe7858ca03b33c6750e33fcf9a",
   "changes": {
     "createdGeneratedFiles": [],
     "updatedGeneratedFiles": [
       "CHANGELOG.md",
       "package.json",
-      "sdkwork-sdk.json"
+      "sdkwork-sdk.json",
+      "src/api/iot.ts",
+      "src/types/aiot-event-list-response.ts"
     ],
     "unchangedGeneratedFiles": [
       "bin/publish-core.mjs",
@@ -27,7 +29,6 @@
       "README.md",
       "src/api/base.ts",
       "src/api/index.ts",
-      "src/api/iot.ts",
       "src/api/paths.ts",
       "src/auth/index.ts",
       "src/http/client.ts",
@@ -62,7 +63,6 @@
       "src/types/aiot-device-settings-update-request.ts",
       "src/types/aiot-device-settings.ts",
       "src/types/aiot-device-update-request.ts",
-      "src/types/aiot-event-list-response.ts",
       "src/types/aiot-event.ts",
       "src/types/aiot-firmware-artifact-create-request.ts",
       "src/types/aiot-firmware-artifact-response.ts",
@@ -154,10 +154,24 @@
   "impact": {
     "schemaVersion": 1,
     "areas": [
+      "api-surface",
+      "models",
       "build-metadata",
       "documentation"
     ],
     "details": [
+      {
+        "area": "api-surface",
+        "paths": [
+          "src/api/iot.ts"
+        ]
+      },
+      {
+        "area": "models",
+        "paths": [
+          "src/types/aiot-event-list-response.ts"
+        ]
+      },
       {
         "area": "build-metadata",
         "paths": [
@@ -173,18 +187,18 @@
       }
     ],
     "requiresVerification": true,
-    "summary": "Detected impact areas: build-metadata, documentation. Verification is required."
+    "summary": "Detected impact areas: api-surface, models, build-metadata, documentation. Verification is required."
   },
   "verificationPlan": {
     "shouldRun": true,
     "runPhase": "now",
-    "summary": "Detected impact areas: build-metadata, documentation. Verification is required. Run the required verification commands now against the generated SDK output.",
+    "summary": "Detected impact areas: api-surface, models, build-metadata, documentation. Verification is required. Run the required verification commands now against the generated SDK output.",
     "steps": [
       {
         "id": "check",
         "title": "Unified package check",
         "required": true,
-        "rationale": "Validate the generated package with the unified publish helper. Triggered by: build-metadata, documentation.",
+        "rationale": "Validate the generated package with the unified publish helper. Triggered by: api-surface, models, build-metadata, documentation.",
         "workingDirectory": "D:\\sdkwork-space\\sdkwork-aiot\\sdks\\sdkwork-aiot-backend-sdk\\sdkwork-aiot-backend-sdk-typescript\\generated\\server-openapi",
         "command": "node",
         "args": [
@@ -202,7 +216,7 @@
         "id": "build",
         "title": "Unified package build",
         "required": true,
-        "rationale": "Run the full package build because this language uses a lighter check path than the final build. Triggered by: build-metadata, documentation.",
+        "rationale": "Run the full package build because this language uses a lighter check path than the final build. Triggered by: api-surface, models, build-metadata, documentation.",
         "workingDirectory": "D:\\sdkwork-space\\sdkwork-aiot\\sdks\\sdkwork-aiot-backend-sdk\\sdkwork-aiot-backend-sdk-typescript\\generated\\server-openapi",
         "command": "node",
         "args": [

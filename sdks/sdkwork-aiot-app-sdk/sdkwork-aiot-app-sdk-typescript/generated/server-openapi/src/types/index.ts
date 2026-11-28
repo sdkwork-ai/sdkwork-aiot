@@ -12,6 +12,7 @@ export type { AiotCommand } from './aiot-command';
 export type { AiotCommandResponse } from './aiot-command-response';
 export type { AiotTwinResponse } from './aiot-twin-response';
 export type { AiotEvent } from './aiot-event';
+export type { AiotEventListResponse } from './aiot-event-list-response';
 export type { JsonValue } from './json-value';
 export type { PageInfo } from './page-info';
 export type { SdkWorkApiResponse } from './sdk-work-api-response';

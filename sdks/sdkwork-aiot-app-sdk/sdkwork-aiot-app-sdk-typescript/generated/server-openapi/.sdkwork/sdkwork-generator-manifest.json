@@ -3,7 +3,7 @@
   "generator": "@sdkwork/sdk-generator",
   "sdk": {
     "name": "sdkwork-aiot-app-sdk",
-    "version": "0.1.21",
+    "version": "0.1.22",
     "language": "typescript",
     "sdkType": "app",
     "protocol": "http",
@@ -32,7 +32,7 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "812dc8944794e30999555f07e95a444d267e306fb8e6592a1173bcab130f4ed7"
+      "sha256": "62ba3f809be712c489e42a038888baeb08936a02ab6d0f2ac8193af040942e1b"
     },
     {
       "path": "LICENSE",
@@ -40,7 +40,7 @@
     },
     {
       "path": "package.json",
-      "sha256": "6509237d5fee50d5066d8b24eff1ffbbb5e6419c2a59b67a8627cd5e0d32bca3"
+      "sha256": "3b93b492f3d6f76e8cb237b96e78342d0f71a7866f6faa49a818027f13d717f9"
     },
     {
       "path": "README.md",
@@ -48,7 +48,7 @@
     },
     {
       "path": "sdkwork-sdk.json",
-      "sha256": "e6fc4e7a08bb5f8998c28f2e9f3df31c4bb5efa48b815955484bfb4265da0c87"
+      "sha256": "a96c1595f842f7df62e2d291b65f096cc30978150a677a5d22ee485d0dc4e3d0"
     },
     {
       "path": "src/api/base.ts",
@@ -60,7 +60,7 @@
     },
     {
       "path": "src/api/iot.ts",
-      "sha256": "723cdec4590d8dad9764d3b4a400507841759744e218d034bc5bcac0ff2198b8"
+      "sha256": "e4c9414c11f65c9d02a5054b52a9d6faed15d680bc3b608466c51b4dd23c041b"
     },
     {
       "path": "src/api/paths.ts",
@@ -115,6 +115,10 @@
       "sha256": "0441d26ee515bc9b34cc44051153f4b7cbc2b4a6538ae90da75a5add8ecc7d18"
     },
     {
+      "path": "src/types/aiot-event-list-response.ts",
+      "sha256": "16cd419ffb8efff754c63c6bca542fcb82a2b833a6427f87e4f869ec7707cb91"
+    },
+    {
       "path": "src/types/aiot-event.ts",
       "sha256": "a6d82a16880eb8db6a806c513d59937af43371b68fec5d5c067f92e737047a44"
     },
@@ -148,7 +152,7 @@
     },
     {
       "path": "src/types/index.ts",
-      "sha256": "ef6d61ffad062406463375ed3990961bcfe67ed9718991fd444e9226d7749cab"
+      "sha256": "7621f8bc1fa029e5791b80ffbd38f79dcddb632b79948f84a9feabd532ae7895"
     },
     {
       "path": "src/types/json-value.ts",

@@ -1,7 +1,7 @@
 import { appApiPath } from './paths';
 import type { ApiRequestOptions, HttpClient } from '../http/client';
 
-import type { AiotCommandCreateRequest, AiotDevice, AiotDeviceCreateRequest, AiotDeviceUpdateRequest, JsonValue, SdkWorkCommandData, SdkWorkPageData } from '../types';
+import type { AiotCommandCreateRequest, AiotDevice, AiotDeviceCreateRequest, AiotDeviceUpdateRequest, AiotEvent, JsonValue, PageInfo, SdkWorkCommandData, SdkWorkPageData } from '../types';
 
 
 export interface IotFirmwareArtifactsListParams {
@@ -64,12 +64,12 @@ export class IotDevicesEventsApi {
 
 
 /** List device events */
-  async list(deviceId: string, params?: IotDevicesEventsListParams, requestOptions?: ApiRequestOptions): Promise<SdkWorkPageData> {
+  async list(deviceId: string, params?: IotDevicesEventsListParams, requestOptions?: ApiRequestOptions): Promise<{ items: AiotEvent[]; pageInfo: PageInfo; }> {
     const query = buildQueryString([
       { name: 'page', value: params?.page, style: 'form', explode: true, allowReserved: false },
       { name: 'page_size', value: params?.pageSize, style: 'form', explode: true, allowReserved: false },
     ]);
-    return this.client.request<SdkWorkPageData>(appendQueryString(appApiPath(`/iot/devices/${serializePathParameter(deviceId, { name: 'deviceId', style: 'simple', explode: false })}/events`), query), { ...(requestOptions?.signal !== undefined ? { signal: requestOptions.signal } : {}), ...(requestOptions?.timeout !== undefined ? { timeout: requestOptions.timeout } : {}), method: 'GET' as any, sdkworkUnwrapKind: 'page' });
+    return this.client.request<{ items: AiotEvent[]; pageInfo: PageInfo; }>(appendQueryString(appApiPath(`/iot/devices/${serializePathParameter(deviceId, { name: 'deviceId', style: 'simple', explode: false })}/events`), query), { ...(requestOptions?.signal !== undefined ? { signal: requestOptions.signal } : {}), ...(requestOptions?.timeout !== undefined ? { timeout: requestOptions.timeout } : {}), method: 'GET' as any, sdkworkUnwrapKind: 'page' });
   }
 }
 
