@@ -11,8 +11,8 @@ use sdkwork_aiot_storage::{
 use sdkwork_aiot_storage_sqlx::{
     initial_migration_sql, migration_catalog, schema_version, BlockingDevicePool,
     BlockingSqlitePool, FirmwareOtaCatalog, InMemorySqlStatementExecutor,
-    InMemorySqlxDeviceRepository, PersistedEntityDeletion, PersistedEntityRepository,
-    SqlBindValue, SqlDeviceWriteOperation, SqlDialect, SqlProtocolIngestPlanner, SqlStatementBatch,
+    InMemorySqlxDeviceRepository, PersistedEntityDeletion, PersistedEntityRepository, SqlBindValue,
+    SqlDeviceWriteOperation, SqlDialect, SqlProtocolIngestPlanner, SqlStatementBatch,
     SqlStatementExecutor, SqlStatementPlan, SqlTransactionFailurePolicy, SqlTransactionOutcome,
     SqlTransactionPlan, SqlxDeviceRepository, SqlxProtocolIngestUnitOfWork,
     ENTITY_FIRMWARE_ARTIFACT, ENTITY_FIRMWARE_DEPLOYMENT,
@@ -32,7 +32,8 @@ fn sqlite_device_and_settings_deletion_rolls_back_on_settings_failure() {
     ))
     .expect("connect sqlite");
     let pool = BlockingDevicePool::Sqlite(sqlite.clone());
-    let devices = SqlxDeviceRepository::from_blocking_pool(pool.clone()).expect("device repository");
+    let devices =
+        SqlxDeviceRepository::from_blocking_pool(pool.clone()).expect("device repository");
     let entities = PersistedEntityRepository::from_blocking_pool(pool).expect("entity repository");
     let association = AiotStorageAssociation::tenant_org(100001, 0);
     devices
@@ -89,11 +90,7 @@ fn sqlite_device_and_settings_deletion_rolls_back_on_settings_failure() {
         .get_entity(&association, "device_settings", "atomic-device")
         .is_some());
     assert!(entities
-        .get_entity(
-            &association,
-            "device_settings_history",
-            "atomic-device:1"
-        )
+        .get_entity(&association, "device_settings_history", "atomic-device:1")
         .is_some());
 
     sqlite
@@ -107,11 +104,7 @@ fn sqlite_device_and_settings_deletion_rolls_back_on_settings_failure() {
         .get_entity(&association, "device_settings", "atomic-device")
         .is_none());
     assert!(entities
-        .get_entity(
-            &association,
-            "device_settings_history",
-            "atomic-device:1"
-        )
+        .get_entity(&association, "device_settings_history", "atomic-device:1")
         .is_none());
 }
 

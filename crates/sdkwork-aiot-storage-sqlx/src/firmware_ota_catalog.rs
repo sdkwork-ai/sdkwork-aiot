@@ -236,7 +236,7 @@ impl FirmwareOtaCatalog {
                     DeviceDatabaseEngine::Sqlite => {
                         let sqlite_pool = pool.sqlite_pool().ok_or(sqlx::Error::RowNotFound)?;
                         let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                            .bind(&device_id)
+                            .bind(device_id)
                             .fetch_all(sqlite_pool)
                             .await?;
                         rows.into_iter()
@@ -251,7 +251,7 @@ impl FirmwareOtaCatalog {
                     DeviceDatabaseEngine::Postgres => {
                         let postgres_pool = pool.postgres_pool().ok_or(sqlx::Error::RowNotFound)?;
                         let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                            .bind(&device_id)
+                            .bind(device_id)
                             .fetch_all(postgres_pool)
                             .await?;
                         rows.into_iter()
@@ -310,7 +310,7 @@ impl FirmwareOtaCatalog {
                             .bind(tenant_id)
                             .bind(organization_id)
                             .bind(&entity_kind)
-                            .bind(&device_id)
+                            .bind(device_id)
                             .bind(&deployment_state)
                             .bind(limit)
                             .fetch_all(
@@ -341,7 +341,7 @@ impl FirmwareOtaCatalog {
                             .bind(tenant_id)
                             .bind(organization_id)
                             .bind(&entity_kind)
-                            .bind(&device_id)
+                            .bind(device_id)
                             .bind(&deployment_state)
                             .bind(limit)
                             .fetch_all(

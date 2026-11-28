@@ -48,11 +48,13 @@ where
                 .items
                 .into_iter()
                 .map(|entity| {
-                    parse(&entity.payload_json)
-                        .ok_or(AiotCatalogRepositoryError::StorageFailure)
+                    parse(&entity.payload_json).ok_or(AiotCatalogRepositoryError::StorageFailure)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(AiotOffsetListResult { items, total: page.total })
+            Ok(AiotOffsetListResult {
+                items,
+                total: page.total,
+            })
         }
         Err(_) => Err(AiotCatalogRepositoryError::StorageFailure),
     }
@@ -74,11 +76,13 @@ where
                 .items
                 .into_iter()
                 .map(|entity| {
-                    parse(&entity.payload_json)
-                        .ok_or(AiotFirmwareRepositoryError::StorageFailure)
+                    parse(&entity.payload_json).ok_or(AiotFirmwareRepositoryError::StorageFailure)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(AiotOffsetListResult { items, total: page.total })
+            Ok(AiotOffsetListResult {
+                items,
+                total: page.total,
+            })
         }
         Err(_) => Err(AiotFirmwareRepositoryError::StorageFailure),
     }
@@ -1597,9 +1601,7 @@ mod tests {
             )
             .expect_err("deployment insert must fail");
         assert_eq!(error, AiotFirmwareRepositoryError::StorageFailure);
-        assert!(
-            list_persisted_entities(&store, &association, ENTITY_FIRMWARE_ROLLOUT).is_empty()
-        );
+        assert!(list_persisted_entities(&store, &association, ENTITY_FIRMWARE_ROLLOUT).is_empty());
         assert!(
             list_persisted_entities(&store, &association, ENTITY_FIRMWARE_DEPLOYMENT).is_empty()
         );

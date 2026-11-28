@@ -190,7 +190,7 @@ test('sdkwork-aiot firmware rollout OTA alignment artifacts are present', () => 
   const edgeRuntimeTests = read('crates/sdkwork-aiot-device-edge-runtime/tests/device_edge_runtime_standard.rs');
   assert.match(
     edgeRuntimeTests,
-    /rollout_aware_ota_provider_delivers_firmware_once_per_pending_deployment/u,
+    /rollout_aware_ota_provider_delivers_only_the_credential_scoped_firmware/u,
   );
   assert.match(
     edgeRuntimeTests,

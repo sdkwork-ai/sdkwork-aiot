@@ -3183,6 +3183,18 @@ fn rollout_aware_ota_provider_delivers_only_the_credential_scoped_firmware() {
         assert!(response.body.contains(&format!(
             r#""firmware":{{"version":"{version}","url":"https://cdn.example.com/fw-{version}.bin","force":1}}"#
         )));
+
+        let repeated = xiaozhi_ota_http_handler_full(
+            &request,
+            &provider,
+            &challenge_registry,
+            Some(&credentials),
+        );
+        assert_eq!(repeated.status, sdkwork_aiot_transport::HttpStatus::Ok);
+        assert!(
+            !repeated.body.contains(r#""firmware":"#),
+            "an offered deployment must not be delivered again on a later OTA poll"
+        );
     }
 
     let wrong_token = parse_http_request_bytes(

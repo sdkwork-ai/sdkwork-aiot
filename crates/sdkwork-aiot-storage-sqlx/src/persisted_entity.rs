@@ -1064,14 +1064,8 @@ impl PersistedEntityRepository {
         self.db
             .with_device_transaction(move |mut tx, dialect| {
                 Box::pin(async move {
-                    delete_entities_in_transaction(
-                        &mut tx,
-                        dialect,
-                        &association,
-                        &deletions,
-                        &now,
-                    )
-                    .await
+                    delete_entities_in_transaction(&mut tx, dialect, &association, &deletions, &now)
+                        .await
                 })
             })
             .map_err(|_: sqlx::Error| PersistedEntityError::PersistenceFailure)
@@ -1274,16 +1268,12 @@ async fn insert_entity_if_absent(
 
 fn payload_revision(payload_json: &str) -> Result<i64, sqlx::Error> {
     let value: serde_json::Value = serde_json::from_str(payload_json)
-        .map_err(|error| sqlx::Error::Protocol(error.to_string().into()))?;
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
     value
         .get("revision")
         .and_then(serde_json::Value::as_i64)
         .ok_or_else(|| {
-            sqlx::Error::Protocol(
-                "entity payload revision must be a JSON integer"
-                    .to_string()
-                    .into(),
-            )
+            sqlx::Error::Protocol("entity payload revision must be a JSON integer".to_string())
         })
 }
 
