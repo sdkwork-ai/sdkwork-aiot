@@ -12,8 +12,10 @@ use std::sync::{Arc, Mutex};
 
 use sdkwork_aiot_storage::{
     paginate_vec, AiotOffsetListResult, AiotStorageAssociation, AiotTwinPropertyUpsertCommand,
-    OffsetListPageParams, MAX_LIST_PAGE_SIZE,
+    OffsetListPageParams,
 };
+#[cfg(test)]
+use sdkwork_aiot_storage::MAX_LIST_PAGE_SIZE;
 use sdkwork_aiot_storage_sqlx::{
     PersistedEntityDeletion, PersistedEntityError, PersistedEntityRecord, PersistedEntityRepository,
 };
@@ -147,8 +149,11 @@ impl AiotDeviceSettingsRepositoryHandle {
             return store
                 .get_entity(association, ENTITY_DEVICE_SETTINGS, device_id)
                 .map_err(|_| AiotDeviceSettingsRepositoryError::StorageFailure)?
-                .map(|entity| parse_record(&entity.payload_json))
-                .transpose()
+                .map(|entity| {
+                    parse_record(&entity.payload_json)
+                        .ok_or(AiotDeviceSettingsRepositoryError::StorageFailure)
+                })
+                .transpose()?
                 .map(|record| record.unwrap_or_else(|| AiotDeviceSettingsRecord::empty(device_id)));
         }
         Ok(self.memory
@@ -412,7 +417,7 @@ impl AiotDeviceSettingsRepositoryHandle {
         association: &AiotStorageAssociation,
         device_id: &str,
         revision: i64,
-    ) -> Option<AiotDeviceSettingsHistoryEntry> {
+    ) -> Result<Option<AiotDeviceSettingsHistoryEntry>, AiotDeviceSettingsRepositoryError> {
         if let Some(store) = &self.store {
             return store
                 .get_entity(
@@ -420,14 +425,19 @@ impl AiotDeviceSettingsRepositoryHandle {
                     ENTITY_DEVICE_SETTINGS_HISTORY,
                     &history_entity_key(device_id, revision),
                 )
-                .and_then(|entity| parse_history_entry(&entity.payload_json))
-                .filter(|entry| entry.device_id == device_id && entry.revision == revision);
+                .map_err(|_| AiotDeviceSettingsRepositoryError::StorageFailure)?
+                .map(|entity| {
+                    parse_history_entry(&entity.payload_json)
+                        .filter(|entry| entry.device_id == device_id && entry.revision == revision)
+                        .ok_or(AiotDeviceSettingsRepositoryError::StorageFailure)
+                })
+                .transpose();
         }
-        self.history
+        Ok(self.history
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&history_memory_key(association, device_id, revision))
-            .cloned()
+            .cloned())
     }
 
     /// Removes the overrides of a deleted device so a later device created with
@@ -1047,7 +1057,7 @@ mod tests {
             .replace_overrides(&association, "dev-9", None, overrides, "t1", Some("5"))
             .expect("write");
 
-        let record = repository.get(&association, "dev-9");
+        let record = repository.get(&association, "dev-9").expect("read settings");
         assert_eq!(record.revision, 1);
         assert_eq!(
             record.overrides.get("assistant.wakeWord"),
@@ -1134,7 +1144,10 @@ mod tests {
             result,
             Err(AiotDeviceSettingsRepositoryError::StorageFailure)
         );
-        assert_eq!(repository.get(&association, "dev-1").revision, 0);
+        assert_eq!(
+            repository.get(&association, "dev-1").expect("read settings").revision,
+            0
+        );
         let entries = repository.list_history(&association, "dev-1");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].updated_at, "existing");

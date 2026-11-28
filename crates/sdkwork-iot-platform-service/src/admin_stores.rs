@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use sdkwork_aiot_storage::{
     paginate_vec, AiotOffsetListResult, AiotStorageAssociation, OffsetListPageParams,
-    MAX_LIST_PAGE_SIZE,
 };
+#[cfg(test)]
+use sdkwork_aiot_storage::MAX_LIST_PAGE_SIZE;
 use sdkwork_aiot_storage_sqlx::{
     PersistedEntityError, PersistedEntityOrdinalAllocation, PersistedEntityRecord,
     PersistedEntityRepository, PersistedEntityStatusFilter,
@@ -790,8 +791,11 @@ impl AiotFirmwareRepositoryHandle {
             return store
                 .get_entity(association, ENTITY_FIRMWARE_ARTIFACT, artifact_id)
                 .map_err(|_| AiotFirmwareRepositoryError::StorageFailure)?
-                .map(|entity| parse_firmware_artifact(&entity.payload_json))
-                .transpose();
+                .map(|entity| {
+                    parse_firmware_artifact(&entity.payload_json)
+                        .ok_or(AiotFirmwareRepositoryError::StorageFailure)
+                })
+                .transpose()?;
         }
         Ok(self.memory.get_artifact(association, artifact_id))
     }
@@ -948,8 +952,11 @@ impl AiotFirmwareRepositoryHandle {
             return store
                 .get_entity(association, ENTITY_FIRMWARE_ROLLOUT, rollout_id)
                 .map_err(|_| AiotFirmwareRepositoryError::StorageFailure)?
-                .map(|entity| parse_firmware_rollout(&entity.payload_json))
-                .transpose();
+                .map(|entity| {
+                    parse_firmware_rollout(&entity.payload_json)
+                        .ok_or(AiotFirmwareRepositoryError::StorageFailure)
+                })
+                .transpose()?;
         }
         Ok(self.memory.get_rollout(association, rollout_id))
     }

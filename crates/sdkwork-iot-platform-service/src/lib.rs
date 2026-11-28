@@ -1665,16 +1665,20 @@ impl AiotApiServer {
             && sdkwork_aiot_storage_sqlx::outbox_ready_from_env()
     }
 
-    fn ensure_standard_catalog_seeded(&self, association: &AiotStorageAssociation) {
+    fn ensure_standard_catalog_seeded(
+        &self,
+        association: &AiotStorageAssociation,
+    ) -> Result<(), HttpResponse> {
         for record in standard_capability_model_records() {
             if self
                 .catalog_repository
                 .get_capability_model(association, &record.capability_model_id)
+                .map_err(catalog_repository_error_to_response)?
                 .is_some()
             {
                 continue;
             }
-            let _ = self.catalog_repository.create_capability_model(
+            self.catalog_repository.create_capability_model(
                 association.clone(),
                 AiotCapabilityModelCreatePayload {
                     capability_model_id: record.capability_model_id,
@@ -1683,18 +1687,20 @@ impl AiotApiServer {
                     capabilities: record.capabilities,
                     settings: record.settings,
                 },
-            );
+            )
+            .map_err(catalog_repository_error_to_response)?;
         }
 
         for record in standard_hardware_profile_records() {
             if self
                 .catalog_repository
                 .get_hardware_profile(association, &record.hardware_profile_id)
+                .map_err(catalog_repository_error_to_response)?
                 .is_some()
             {
                 continue;
             }
-            let _ = self.catalog_repository.create_hardware_profile(
+            self.catalog_repository.create_hardware_profile(
                 association.clone(),
                 AiotHardwareProfileCreatePayload {
                     hardware_profile_id: record.hardware_profile_id,
@@ -1705,18 +1711,20 @@ impl AiotApiServer {
                     security_profiles: record.security_profiles,
                     ota_profiles: record.ota_profiles,
                 },
-            );
+            )
+            .map_err(catalog_repository_error_to_response)?;
         }
 
         for record in standard_protocol_profile_records() {
             if self
                 .catalog_repository
                 .get_protocol_profile(association, &record.protocol_profile_id)
+                .map_err(catalog_repository_error_to_response)?
                 .is_some()
             {
                 continue;
             }
-            let _ = self.catalog_repository.create_protocol_profile(
+            self.catalog_repository.create_protocol_profile(
                 association.clone(),
                 AiotProtocolProfileCreatePayload {
                     protocol_profile_id: record.protocol_profile_id,
@@ -1726,18 +1734,20 @@ impl AiotApiServer {
                     allowed_message_classes: record.allowed_message_classes,
                     capability_bridges: record.capability_bridges,
                 },
-            );
+            )
+            .map_err(catalog_repository_error_to_response)?;
         }
 
         for record in standard_product_records() {
             if self
                 .catalog_repository
                 .get_product(association, &record.product_id)
+                .map_err(catalog_repository_error_to_response)?
                 .is_some()
             {
                 continue;
             }
-            let _ = self.catalog_repository.create_product(
+            self.catalog_repository.create_product(
                 association.clone(),
                 AiotProductCreatePayload {
                     product_id: record.product_id,
@@ -1746,8 +1756,10 @@ impl AiotApiServer {
                     default_protocol_profile_id: record.default_protocol_profile_id,
                     default_capability_model_id: record.default_capability_model_id,
                 },
-            );
+            )
+            .map_err(catalog_repository_error_to_response)?;
         }
+        Ok(())
     }
 
     fn create_product(
@@ -1767,7 +1779,7 @@ impl AiotApiServer {
         params: OffsetListPageParams,
     ) -> Result<AiotOffsetListResult<AiotProductRecord>, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        self.ensure_standard_catalog_seeded(&association);
+        self.ensure_standard_catalog_seeded(&association)?;
         self.catalog_repository
             .list_products_page(&association, params)
             .map_err(catalog_repository_error_to_response)
@@ -1779,7 +1791,7 @@ impl AiotApiServer {
         product_id: &str,
     ) -> Result<AiotProductRecord, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        self.ensure_standard_catalog_seeded(&association);
+        self.ensure_standard_catalog_seeded(&association)?;
         self.catalog_repository
             .get_product(&association, product_id)
             .map_err(catalog_repository_error_to_response)?
@@ -1826,7 +1838,7 @@ impl AiotApiServer {
         params: OffsetListPageParams,
     ) -> Result<AiotOffsetListResult<AiotHardwareProfileRecord>, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        self.ensure_standard_catalog_seeded(&association);
+        self.ensure_standard_catalog_seeded(&association)?;
         self.catalog_repository
             .list_hardware_profiles_page(&association, params)
             .map_err(catalog_repository_error_to_response)
@@ -1838,7 +1850,7 @@ impl AiotApiServer {
         hardware_profile_id: &str,
     ) -> Result<AiotHardwareProfileRecord, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        self.ensure_standard_catalog_seeded(&association);
+        self.ensure_standard_catalog_seeded(&association)?;
         self.catalog_repository
             .get_hardware_profile(&association, hardware_profile_id)
             .map_err(catalog_repository_error_to_response)?
@@ -1885,7 +1897,7 @@ impl AiotApiServer {
         params: OffsetListPageParams,
     ) -> Result<AiotOffsetListResult<AiotProtocolProfileRecord>, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        self.ensure_standard_catalog_seeded(&association);
+        self.ensure_standard_catalog_seeded(&association)?;
         self.catalog_repository
             .list_protocol_profiles_page(&association, params)
             .map_err(catalog_repository_error_to_response)
@@ -1897,7 +1909,7 @@ impl AiotApiServer {
         protocol_profile_id: &str,
     ) -> Result<AiotProtocolProfileRecord, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        self.ensure_standard_catalog_seeded(&association);
+        self.ensure_standard_catalog_seeded(&association)?;
         self.catalog_repository
             .get_protocol_profile(&association, protocol_profile_id)
             .map_err(catalog_repository_error_to_response)?
@@ -1944,7 +1956,7 @@ impl AiotApiServer {
         capability_model_id: &str,
     ) -> Result<AiotCapabilityModelRecord, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        self.ensure_standard_catalog_seeded(&association);
+        self.ensure_standard_catalog_seeded(&association)?;
         self.catalog_repository
             .get_capability_model(&association, capability_model_id)
             .map_err(catalog_repository_error_to_response)?
@@ -1957,7 +1969,7 @@ impl AiotApiServer {
         params: OffsetListPageParams,
     ) -> Result<AiotOffsetListResult<AiotCapabilityModelRecord>, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        self.ensure_standard_catalog_seeded(&association);
+        self.ensure_standard_catalog_seeded(&association)?;
         self.catalog_repository
             .list_capability_models_page(&association, params)
             .map_err(catalog_repository_error_to_response)
@@ -2052,10 +2064,11 @@ impl AiotApiServer {
     ) -> Result<AiotDeviceRecord, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
         let owner = Self::owner_scope_for_context(context)?;
-        self.ensure_standard_catalog_seeded(&association);
+        self.ensure_standard_catalog_seeded(&association)?;
         let Some(product) = self
             .catalog_repository
             .get_product(&association, &payload.product_id)
+            .map_err(catalog_repository_error_to_response)?
         else {
             return Err(product_not_found_response(&payload.product_id));
         };
@@ -2105,7 +2118,7 @@ impl AiotApiServer {
         params: OffsetListPageParams,
     ) -> Result<AiotOffsetListResult<AiotProductRecord>, HttpResponse> {
         let association = request_context_to_storage_association(context)?;
-        self.ensure_standard_catalog_seeded(&association);
+        self.ensure_standard_catalog_seeded(&association)?;
         self.catalog_repository
             .list_products_page_for_registration(&association, params)
             .map_err(catalog_repository_error_to_response)
@@ -2507,7 +2520,10 @@ impl AiotApiServer {
         let capability_model = self
             .get_capability_model(context, &product.default_capability_model_id)
             .map_err(AiotDeviceSettingsError::Context)?;
-        let record = self.device_settings_repository.get(&association, device_id)?;
+        let record = self
+            .device_settings_repository
+            .get(&association, device_id)
+            .map_err(AiotDeviceSettingsError::Repository)?;
         let resolution = resolve_recorded_settings(&capability_model.settings, &record).map_err(
             |violations| AiotDeviceSettingsError::StoredOverridesInvalid {
                 device_settings: violations,
@@ -2559,11 +2575,11 @@ impl AiotApiServer {
     ) -> Result<AiotDeviceSettingsSnapshot, AiotDeviceSettingsError> {
         let association = request_context_to_storage_association(context)
             .map_err(AiotDeviceSettingsError::Context)?;
-        let Some(target) = self.device_settings_repository.find_history_revision(
-            &association,
-            device_id,
-            payload.target_revision,
-        ) else {
+        let Some(target) = self
+            .device_settings_repository
+            .find_history_revision(&association, device_id, payload.target_revision)
+            .map_err(AiotDeviceSettingsError::Repository)?
+        else {
             return Err(AiotDeviceSettingsError::RevisionNotFound {
                 revision: payload.target_revision,
             });
