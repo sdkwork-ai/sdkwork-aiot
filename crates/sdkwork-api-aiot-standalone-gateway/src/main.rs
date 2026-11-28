@@ -56,8 +56,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 redis_url,
                 format!("{store_prefix}:concurrent-admission"),
             )?);
-        let redis_readiness =
-            Arc::new(RedisReadinessCheck::new(redis_url)?) as Arc<dyn ReadinessCheck>;
+        let redis_readiness: Arc<dyn ReadinessCheck> =
+            Arc::new(RedisReadinessCheck::new(redis_url)?);
         composed.readiness_check =
             compose_gateway_readiness(composed.readiness_check.clone(), Some(redis_readiness));
     }

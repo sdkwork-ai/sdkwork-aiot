@@ -2158,7 +2158,10 @@ fn firmware_ota_catalog_isolates_same_device_across_tenant_and_organization() {
         .resolve_for_device_in_scope(&missing_organization, "shared-device")
         .expect("missing organization ota query")
         .is_none());
-    assert!(catalog.resolve_for_device("shared-device").expect("legacy ota query").is_none());
+    assert!(catalog
+        .resolve_for_device("shared-device")
+        .expect("legacy ota query")
+        .is_none());
     assert!(catalog
         .mark_offered_deployment_completed_for_device("shared-device")
         .is_err());

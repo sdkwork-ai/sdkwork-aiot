@@ -179,7 +179,8 @@ mod tests {
     fn rejects_environment_projection_drift() {
         let mut values = base_environment("development");
         values.insert(SHARED_ENVIRONMENT_ENV.to_owned(), "production".to_owned());
-        assert!(parse(&values).unwrap_err().contains("same lifecycle"));
+        let error = parse(&values).err().expect("projection drift must fail");
+        assert!(error.contains("same lifecycle"));
     }
 
     #[test]
@@ -213,6 +214,7 @@ mod tests {
             REDIS_URL_ENV.to_owned(),
             "https://redis.example.com".to_owned(),
         );
-        assert!(parse(&values).unwrap_err().contains("redis or rediss"));
+        let error = parse(&values).err().expect("non-redis URL must fail");
+        assert!(error.contains("redis or rediss"));
     }
 }

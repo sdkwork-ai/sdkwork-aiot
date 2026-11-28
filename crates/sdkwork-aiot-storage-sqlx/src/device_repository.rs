@@ -823,9 +823,7 @@ impl AiotDeviceRepository for SqlxDeviceRepository {
         &self,
         command: AiotDeviceUpdateCommand,
     ) -> Result<AiotDeviceRecord, AiotDeviceRepositoryError> {
-        let Some(mut existing) = self
-            .get_device(&command.association, &command.device_id)?
-        else {
+        let Some(mut existing) = self.get_device(&command.association, &command.device_id)? else {
             return Err(AiotDeviceRepositoryError::NotFound);
         };
         if let Some(display_name) = command.display_name {

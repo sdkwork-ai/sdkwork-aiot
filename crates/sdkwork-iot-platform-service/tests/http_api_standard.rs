@@ -2370,8 +2370,11 @@ fn backend_device_create_maps_storage_failure_to_500_problem() {
             &self,
             _association: &sdkwork_aiot_storage::AiotStorageAssociation,
             _device_id: &str,
-        ) -> Option<sdkwork_aiot_storage::AiotDeviceRecord> {
-            None
+        ) -> Result<
+            Option<sdkwork_aiot_storage::AiotDeviceRecord>,
+            sdkwork_aiot_storage::AiotDeviceRepositoryError,
+        > {
+            Ok(None)
         }
 
         fn list_devices(

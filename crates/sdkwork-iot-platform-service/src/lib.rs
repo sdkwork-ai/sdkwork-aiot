@@ -1678,17 +1678,18 @@ impl AiotApiServer {
             {
                 continue;
             }
-            self.catalog_repository.create_capability_model(
-                association.clone(),
-                AiotCapabilityModelCreatePayload {
-                    capability_model_id: record.capability_model_id,
-                    display_name: record.display_name,
-                    version: record.version,
-                    capabilities: record.capabilities,
-                    settings: record.settings,
-                },
-            )
-            .map_err(catalog_repository_error_to_response)?;
+            self.catalog_repository
+                .create_capability_model(
+                    association.clone(),
+                    AiotCapabilityModelCreatePayload {
+                        capability_model_id: record.capability_model_id,
+                        display_name: record.display_name,
+                        version: record.version,
+                        capabilities: record.capabilities,
+                        settings: record.settings,
+                    },
+                )
+                .map_err(catalog_repository_error_to_response)?;
         }
 
         for record in standard_hardware_profile_records() {
@@ -1700,19 +1701,20 @@ impl AiotApiServer {
             {
                 continue;
             }
-            self.catalog_repository.create_hardware_profile(
-                association.clone(),
-                AiotHardwareProfileCreatePayload {
-                    hardware_profile_id: record.hardware_profile_id,
-                    chip_family: record.chip_family,
-                    hardware_classes: record.hardware_classes,
-                    runtime_profiles: record.runtime_profiles,
-                    connectivity_profiles: record.connectivity_profiles,
-                    security_profiles: record.security_profiles,
-                    ota_profiles: record.ota_profiles,
-                },
-            )
-            .map_err(catalog_repository_error_to_response)?;
+            self.catalog_repository
+                .create_hardware_profile(
+                    association.clone(),
+                    AiotHardwareProfileCreatePayload {
+                        hardware_profile_id: record.hardware_profile_id,
+                        chip_family: record.chip_family,
+                        hardware_classes: record.hardware_classes,
+                        runtime_profiles: record.runtime_profiles,
+                        connectivity_profiles: record.connectivity_profiles,
+                        security_profiles: record.security_profiles,
+                        ota_profiles: record.ota_profiles,
+                    },
+                )
+                .map_err(catalog_repository_error_to_response)?;
         }
 
         for record in standard_protocol_profile_records() {
@@ -1724,18 +1726,19 @@ impl AiotApiServer {
             {
                 continue;
             }
-            self.catalog_repository.create_protocol_profile(
-                association.clone(),
-                AiotProtocolProfileCreatePayload {
-                    protocol_profile_id: record.protocol_profile_id,
-                    default_protocol_id: record.default_protocol_id,
-                    scope: record.scope,
-                    allowed_transports: record.allowed_transports,
-                    allowed_message_classes: record.allowed_message_classes,
-                    capability_bridges: record.capability_bridges,
-                },
-            )
-            .map_err(catalog_repository_error_to_response)?;
+            self.catalog_repository
+                .create_protocol_profile(
+                    association.clone(),
+                    AiotProtocolProfileCreatePayload {
+                        protocol_profile_id: record.protocol_profile_id,
+                        default_protocol_id: record.default_protocol_id,
+                        scope: record.scope,
+                        allowed_transports: record.allowed_transports,
+                        allowed_message_classes: record.allowed_message_classes,
+                        capability_bridges: record.capability_bridges,
+                    },
+                )
+                .map_err(catalog_repository_error_to_response)?;
         }
 
         for record in standard_product_records() {
@@ -1747,17 +1750,18 @@ impl AiotApiServer {
             {
                 continue;
             }
-            self.catalog_repository.create_product(
-                association.clone(),
-                AiotProductCreatePayload {
-                    product_id: record.product_id,
-                    display_name: record.display_name,
-                    default_hardware_profile_id: record.default_hardware_profile_id,
-                    default_protocol_profile_id: record.default_protocol_profile_id,
-                    default_capability_model_id: record.default_capability_model_id,
-                },
-            )
-            .map_err(catalog_repository_error_to_response)?;
+            self.catalog_repository
+                .create_product(
+                    association.clone(),
+                    AiotProductCreatePayload {
+                        product_id: record.product_id,
+                        display_name: record.display_name,
+                        default_hardware_profile_id: record.default_hardware_profile_id,
+                        default_protocol_profile_id: record.default_protocol_profile_id,
+                        default_capability_model_id: record.default_capability_model_id,
+                    },
+                )
+                .map_err(catalog_repository_error_to_response)?;
         }
         Ok(())
     }
@@ -2646,30 +2650,32 @@ impl AiotApiServer {
         let record = self
             .device_settings_repository
             .replace_overrides_with_history_and_twin(
-                &association,
-                device_id,
-                expected_revision,
-                resolution.overrides.clone(),
-                &updated_at,
-                updated_by.as_deref(),
-                &history_entry,
-                move |revision| {
-                    vec![
-                        AiotTwinPropertyUpsertCommand::new(
-                            twin_association.clone(),
-                            &twin_device_id,
-                            "settings",
-                        )
-                        .with_desired_value_json(twin_effective_json.clone()),
-                        AiotTwinPropertyUpsertCommand::new(
-                            twin_association.clone(),
-                            &twin_device_id,
-                            "settingsRevision",
-                        )
-                        .with_desired_value_json(
-                            JsonValue::String(revision.to_string()).to_string(),
-                        ),
-                    ]
+                device_settings::AiotDeviceSettingsSwapCommand {
+                    association: &association,
+                    device_id,
+                    expected_revision,
+                    overrides: resolution.overrides.clone(),
+                    updated_at: &updated_at,
+                    updated_by: updated_by.as_deref(),
+                    history_entry: Some(&history_entry),
+                    twin_properties_for_revision: move |revision: i64| {
+                        vec![
+                            AiotTwinPropertyUpsertCommand::new(
+                                twin_association.clone(),
+                                &twin_device_id,
+                                "settings",
+                            )
+                            .with_desired_value_json(twin_effective_json.clone()),
+                            AiotTwinPropertyUpsertCommand::new(
+                                twin_association.clone(),
+                                &twin_device_id,
+                                "settingsRevision",
+                            )
+                            .with_desired_value_json(
+                                JsonValue::String(revision.to_string()).to_string(),
+                            ),
+                        ]
+                    },
                 },
             )
             .map_err(AiotDeviceSettingsError::Repository)?;

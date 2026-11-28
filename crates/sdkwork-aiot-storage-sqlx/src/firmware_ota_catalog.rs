@@ -82,14 +82,13 @@ impl FirmwareOtaCatalog {
             return Ok(None);
         };
 
-        let artifact = self
-            .get_entity(
-                association,
-                ENTITY_FIRMWARE_ARTIFACT,
-                &deployment.artifact_id,
-            )?;
-        let artifact = parse_artifact_row(&artifact)
-            .ok_or(PersistedEntityError::PersistenceFailure)?;
+        let artifact = self.get_entity(
+            association,
+            ENTITY_FIRMWARE_ARTIFACT,
+            &deployment.artifact_id,
+        )?;
+        let artifact =
+            parse_artifact_row(&artifact).ok_or(PersistedEntityError::PersistenceFailure)?;
 
         let Some((version, url, force)) = resolve_firmware_download_url(
             &artifact.artifact_id,
@@ -169,9 +168,9 @@ impl FirmwareOtaCatalog {
         deployment_id: &str,
         deployment_state: &str,
     ) -> Result<(), PersistedEntityError> {
-        let Some(entity) = self
-            .store
-            .get_entity(association, ENTITY_FIRMWARE_DEPLOYMENT, deployment_id)?
+        let Some(entity) =
+            self.store
+                .get_entity(association, ENTITY_FIRMWARE_DEPLOYMENT, deployment_id)?
         else {
             return Err(PersistedEntityError::NotFound);
         };
@@ -625,7 +624,10 @@ mod tests {
             "completed deployments must not be completed twice",
         );
         assert!(
-            catalog.resolve_for_device("device-ota-001").expect("legacy ota query").is_none(),
+            catalog
+                .resolve_for_device("device-ota-001")
+                .expect("legacy ota query")
+                .is_none(),
             "legacy device-only lookup must not fall back to deployment rows",
         );
     }
@@ -728,7 +730,10 @@ mod tests {
             "another scope must not receive a same-device deployment"
         );
         assert!(
-            catalog.resolve_for_device("shared-device").expect("legacy ota query").is_none(),
+            catalog
+                .resolve_for_device("shared-device")
+                .expect("legacy ota query")
+                .is_none(),
             "ambiguous device-only lookup must fail closed"
         );
         assert!(

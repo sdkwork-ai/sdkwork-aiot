@@ -763,6 +763,15 @@ fn runtime_processes_read_topology_surface_bind_env_keys() {
                 .expect("device edge embedded server"),
             );
         }
+        if service.contains("sdkwork-api-aiot-standalone-gateway") {
+            source.push('\n');
+            source.push_str(
+                &fs::read_to_string(
+                    root.join("crates/sdkwork-api-aiot-standalone-gateway/src/runtime_config.rs"),
+                )
+                .expect("standalone gateway runtime config"),
+            );
+        }
         assert!(
             source.contains(canonical_key),
             "{service} must read canonical topology env key {canonical_key}"

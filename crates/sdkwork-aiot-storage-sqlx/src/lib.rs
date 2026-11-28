@@ -63,7 +63,7 @@ pub use outbox_worker::{
 pub use persisted_entity::{
     PersistedEntityDeletion, PersistedEntityError, PersistedEntityOrdinalAllocation,
     PersistedEntityOrdinalRange, PersistedEntityRecord, PersistedEntityRepository,
-    PersistedEntityStatusFilter,
+    PersistedEntityStatusFilter, PersistedEntityTwinSwapCommand,
 };
 pub use postgres_sync::{BlockingPostgresPool, StoragePostgresError};
 use schema::ensure_device_schema;
@@ -361,7 +361,8 @@ impl AiotDeviceRepository for InMemorySqlxDeviceRepository {
         association: &AiotStorageAssociation,
         device_id: &str,
     ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
-        Ok(self.state
+        Ok(self
+            .state
             .lock()
             .expect("sqlx device repo state poisoned")
             .devices
@@ -418,7 +419,8 @@ impl AiotDeviceRepository for InMemorySqlxDeviceRepository {
         owner: &AiotDeviceOwnerScope,
         device_id: &str,
     ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
-        Ok(self.state
+        Ok(self
+            .state
             .lock()
             .expect("sqlx device repo state poisoned")
             .devices
@@ -457,7 +459,8 @@ impl AiotDeviceRepository for InMemorySqlxDeviceRepository {
         user_id: &str,
         device_id: &str,
     ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
-        Ok(self.state
+        Ok(self
+            .state
             .lock()
             .expect("sqlx device repo state poisoned")
             .devices

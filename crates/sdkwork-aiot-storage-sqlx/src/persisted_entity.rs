@@ -65,6 +65,17 @@ pub enum PersistedEntityStatusFilter {
     Exclude(Vec<String>),
 }
 
+/// Inputs for an atomic entity revision swap and its dependent twin writes.
+pub struct PersistedEntityTwinSwapCommand<'a, F, A, T> {
+    pub association: &'a AiotStorageAssociation,
+    pub entity_kind: &'a str,
+    pub entity_key: &'a str,
+    pub expected_revision: Option<i64>,
+    pub payload_for_revision: F,
+    pub additional_entities_for_revision: A,
+    pub twin_properties_for_revision: T,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PersistedEntityError {
     PersistenceFailure,
@@ -523,15 +534,15 @@ impl PersistedEntityRepository {
         F: Fn(i64) -> String + Send + Sync + 'static,
         A: Fn(i64) -> Vec<PersistedEntityRecord> + Send + Sync + 'static,
     {
-        self.compare_and_swap_entity_with_twin_properties(
+        self.compare_and_swap_entity_with_twin_properties(PersistedEntityTwinSwapCommand {
             association,
             entity_kind,
             entity_key,
             expected_revision,
             payload_for_revision,
             additional_entities_for_revision,
-            |_| Vec::new(),
-        )
+            twin_properties_for_revision: |_| Vec::new(),
+        })
     }
 
     /// Atomically compares and swaps an entity and publishes twin properties for
@@ -545,13 +556,7 @@ impl PersistedEntityRepository {
     /// failures.
     pub fn compare_and_swap_entity_with_twin_properties<F, A, T>(
         &self,
-        association: &AiotStorageAssociation,
-        entity_kind: &str,
-        entity_key: &str,
-        expected_revision: Option<i64>,
-        payload_for_revision: F,
-        additional_entities_for_revision: A,
-        twin_properties_for_revision: T,
+        command: PersistedEntityTwinSwapCommand<'_, F, A, T>,
     ) -> Result<i64, PersistedEntityError>
     where
         F: Fn(i64) -> String + Send + Sync + 'static,
@@ -559,6 +564,15 @@ impl PersistedEntityRepository {
         T: Fn(i64) -> Vec<AiotTwinPropertyUpsertCommand> + Send + Sync + 'static,
     {
         const MAX_COMPARE_AND_SWAP_ATTEMPTS: usize = 64;
+        let PersistedEntityTwinSwapCommand {
+            association,
+            entity_kind,
+            entity_key,
+            expected_revision,
+            payload_for_revision,
+            additional_entities_for_revision,
+            twin_properties_for_revision,
+        } = command;
         let association = association.clone();
         let entity_kind = entity_kind.to_string();
         let entity_key = entity_key.to_string();
@@ -1638,14 +1652,14 @@ mod tests {
         let association = AiotStorageAssociation::tenant_org(13, 0);
         let twin_association = association.clone();
         let revision = store
-            .compare_and_swap_entity_with_twin_properties(
-                &association,
-                "settings",
-                "dev-1",
-                Some(0),
-                |revision| format!(r#"{{"revision":{revision}}}"#),
-                |_| Vec::new(),
-                move |revision| {
+            .compare_and_swap_entity_with_twin_properties(super::PersistedEntityTwinSwapCommand {
+                association: &association,
+                entity_kind: "settings",
+                entity_key: "dev-1",
+                expected_revision: Some(0),
+                payload_for_revision: |revision| format!(r#"{{"revision":{revision}}}"#),
+                additional_entities_for_revision: |_| Vec::new(),
+                twin_properties_for_revision: move |revision: i64| {
                     vec![AiotTwinPropertyUpsertCommand::new(
                         twin_association.clone(),
                         "dev-1",
@@ -1653,7 +1667,7 @@ mod tests {
                     )
                     .with_desired_value_json(revision.to_string())]
                 },
-            )
+            })
             .expect("atomic settings and twin write");
         let snapshot = twin_repository
             .get_twin_snapshot(&association, "dev-1")
@@ -1683,25 +1697,27 @@ mod tests {
             .expect("install twin failure trigger");
         let twin_association = association.clone();
         let result = store.compare_and_swap_entity_with_twin_properties(
-            &association,
-            "settings",
-            "dev-1",
-            Some(0),
-            |revision| format!(r#"{{"revision":{revision}}}"#),
-            |revision| {
-                vec![PersistedEntityRecord {
-                    entity_kind: "settings_history".to_string(),
-                    entity_key: format!("dev-1-{revision}"),
-                    payload_json: format!(r#"{{"revision":{revision}}}"#),
-                }]
-            },
-            move |_| {
-                vec![AiotTwinPropertyUpsertCommand::new(
-                    twin_association.clone(),
-                    "dev-1",
-                    "settingsRevision",
-                )
-                .with_desired_value_json("1".to_string())]
+            super::PersistedEntityTwinSwapCommand {
+                association: &association,
+                entity_kind: "settings",
+                entity_key: "dev-1",
+                expected_revision: Some(0),
+                payload_for_revision: |revision| format!(r#"{{"revision":{revision}}}"#),
+                additional_entities_for_revision: |revision| {
+                    vec![PersistedEntityRecord {
+                        entity_kind: "settings_history".to_string(),
+                        entity_key: format!("dev-1-{revision}"),
+                        payload_json: format!(r#"{{"revision":{revision}}}"#),
+                    }]
+                },
+                twin_properties_for_revision: move |_| {
+                    vec![AiotTwinPropertyUpsertCommand::new(
+                        twin_association.clone(),
+                        "dev-1",
+                        "settingsRevision",
+                    )
+                    .with_desired_value_json("1".to_string())]
+                },
             },
         );
         assert!(result.is_err());

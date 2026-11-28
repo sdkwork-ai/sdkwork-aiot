@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
+#[cfg(test)]
+use sdkwork_aiot_storage::MAX_LIST_PAGE_SIZE;
 use sdkwork_aiot_storage::{
     paginate_vec, AiotOffsetListResult, AiotStorageAssociation, OffsetListPageParams,
 };
-#[cfg(test)]
-use sdkwork_aiot_storage::MAX_LIST_PAGE_SIZE;
 use sdkwork_aiot_storage_sqlx::{
     PersistedEntityError, PersistedEntityOrdinalAllocation, PersistedEntityRecord,
     PersistedEntityRepository, PersistedEntityStatusFilter,
@@ -164,7 +164,7 @@ impl AiotCatalogRepositoryHandle {
                     parse_product_record(&entity.payload_json)
                         .ok_or(AiotCatalogRepositoryError::StorageFailure)
                 })
-                .transpose()?;
+                .transpose();
         }
         Ok(self.memory.get_product(association, product_id))
     }
@@ -330,7 +330,7 @@ impl AiotCatalogRepositoryHandle {
                     parse_hardware_profile_record(&entity.payload_json)
                         .ok_or(AiotCatalogRepositoryError::StorageFailure)
                 })
-                .transpose()?;
+                .transpose();
         }
         Ok(self
             .memory
@@ -467,7 +467,7 @@ impl AiotCatalogRepositoryHandle {
                     parse_protocol_profile_record(&entity.payload_json)
                         .ok_or(AiotCatalogRepositoryError::StorageFailure)
                 })
-                .transpose()?;
+                .transpose();
         }
         Ok(self
             .memory
@@ -600,7 +600,7 @@ impl AiotCatalogRepositoryHandle {
                     parse_capability_model_record(&entity.payload_json)
                         .ok_or(AiotCatalogRepositoryError::StorageFailure)
                 })
-                .transpose()?;
+                .transpose();
         }
         Ok(self
             .memory
@@ -795,7 +795,7 @@ impl AiotFirmwareRepositoryHandle {
                     parse_firmware_artifact(&entity.payload_json)
                         .ok_or(AiotFirmwareRepositoryError::StorageFailure)
                 })
-                .transpose()?;
+                .transpose();
         }
         Ok(self.memory.get_artifact(association, artifact_id))
     }
@@ -956,7 +956,7 @@ impl AiotFirmwareRepositoryHandle {
                     parse_firmware_rollout(&entity.payload_json)
                         .ok_or(AiotFirmwareRepositoryError::StorageFailure)
                 })
-                .transpose()?;
+                .transpose();
         }
         Ok(self.memory.get_rollout(association, rollout_id))
     }

@@ -713,9 +713,9 @@
         "module": "sdkwork_iot_platform_service",
         "name": "devices.create"
       },
+      "idempotent": true,
       "method": "POST",
       "operationId": "devices.create",
-      "idempotent": true,
       "ownership": {
         "apiAuthority": "sdkwork-aiot-backend-api",
         "owner": "sdkwork-aiot"
@@ -781,9 +781,9 @@
         "module": "sdkwork_iot_platform_service",
         "name": "devices.update"
       },
+      "idempotent": true,
       "method": "PUT",
       "operationId": "devices.update",
-      "idempotent": true,
       "ownership": {
         "apiAuthority": "sdkwork-aiot-backend-api",
         "owner": "sdkwork-aiot"
@@ -915,9 +915,9 @@
         "module": "sdkwork_iot_platform_service",
         "name": "devices.credentials.create"
       },
+      "idempotent": true,
       "method": "POST",
       "operationId": "devices.credentials.create",
-      "idempotent": true,
       "ownership": {
         "apiAuthority": "sdkwork-aiot-backend-api",
         "owner": "sdkwork-aiot"
@@ -1546,9 +1546,9 @@
         "module": "sdkwork_iot_platform_service",
         "name": "firmwareArtifacts.create"
       },
+      "idempotent": true,
       "method": "POST",
       "operationId": "firmwareArtifacts.create",
-      "idempotent": true,
       "ownership": {
         "apiAuthority": "sdkwork-aiot-backend-api",
         "owner": "sdkwork-aiot"
@@ -1712,9 +1712,9 @@
         "module": "sdkwork_iot_platform_service",
         "name": "firmwareRollouts.create"
       },
+      "idempotent": true,
       "method": "POST",
       "operationId": "firmwareRollouts.create",
-      "idempotent": true,
       "ownership": {
         "apiAuthority": "sdkwork-aiot-backend-api",
         "owner": "sdkwork-aiot"

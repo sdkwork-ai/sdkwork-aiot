@@ -930,7 +930,8 @@ impl AiotDeviceRepository for InMemoryAiotDeviceRepository {
         association: &AiotStorageAssociation,
         device_id: &str,
     ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
-        Ok(self.state
+        Ok(self
+            .state
             .lock()
             .expect("in-memory device repo poisoned")
             .devices
@@ -987,7 +988,8 @@ impl AiotDeviceRepository for InMemoryAiotDeviceRepository {
         owner: &AiotDeviceOwnerScope,
         device_id: &str,
     ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
-        Ok(self.state
+        Ok(self
+            .state
             .lock()
             .expect("in-memory device repo poisoned")
             .devices
@@ -1026,7 +1028,8 @@ impl AiotDeviceRepository for InMemoryAiotDeviceRepository {
         user_id: &str,
         device_id: &str,
     ) -> Result<Option<AiotDeviceRecord>, AiotDeviceRepositoryError> {
-        Ok(self.state
+        Ok(self
+            .state
             .lock()
             .expect("in-memory device repo poisoned")
             .devices

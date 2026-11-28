@@ -743,7 +743,7 @@ impl XiaozhiActivationChallengeRegistry for SqliteXiaozhiActivationChallengeRegi
                 .execute(&mut **tx)
                 .await?
                 .rows_affected();
-                let trimmed = trim_sqlite_activation_registry(&mut **tx, capacity).await?;
+                let trimmed = trim_sqlite_activation_registry(tx, capacity).await?;
                 let existing = sqlx::query_scalar::<_, i64>(
                     "SELECT EXISTS(SELECT 1 FROM xiaozhi_activation_challenge_registry
 WHERE device_id=?1 AND client_id=?2 AND challenge=?3)",
@@ -815,7 +815,7 @@ DO UPDATE SET expires_at_millis=excluded.expires_at_millis",
                 .execute(&mut **tx)
                 .await?
                 .rows_affected();
-                let trimmed = trim_sqlite_activation_registry(&mut **tx, capacity).await?;
+                let trimmed = trim_sqlite_activation_registry(tx, capacity).await?;
                 let deleted = sqlx::query(
                     "DELETE FROM xiaozhi_activation_challenge_registry
 WHERE device_id=?1 AND client_id=?2 AND challenge=?3 AND expires_at_millis > ?4",
@@ -5803,6 +5803,16 @@ mod tests {
         ));
         assert!(!registry.consume_challenge(&request_a, "challenge-a"));
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(0o600);
+        }
+        #[cfg(windows)]
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "Windows registry tests must clear the DOS read-only attribute"
+        )]
         permissions.set_readonly(false);
         fs::set_permissions(&path, permissions).expect("restore registry permissions");
         assert!(registry.consume_challenge(&request_a, "challenge-a"));
