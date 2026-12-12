@@ -11,4 +11,5 @@ description = "Maps SDKWork WebRequestContext into AIoT domain request context."
 workspace = true
 [dependencies]
 sdkwork-aiot-contract.workspace = true
+sdkwork-utils-rust.workspace = true
 sdkwork-web-core.workspace = true

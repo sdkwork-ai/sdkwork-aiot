@@ -4,11 +4,12 @@ use sdkwork_web_core::{WebRequestContext, WebSubjectType};
 /// Maps a framework-resolved [`WebRequestContext`] into the AIoT domain context.
 pub fn aiot_context_from_web_request(context: &WebRequestContext) -> Option<AiotRequestContext> {
     let principal = context.principal.as_ref()?;
-    let organization_id = principal
-        .organization_id()
-        .filter(|value| !value.is_empty())
-        .unwrap_or("0")
-        .to_owned();
+    // Canonical numeric organization scope as string: string-plane
+    // enterprise ids project deterministically (blank/absent -> `0`).
+    let organization_id =
+        sdkwork_utils_rust::organization_scope_id(principal.organization_id())
+            .unwrap_or(0)
+            .to_string();
 
     let actor = match principal.subject.subject_type {
         WebSubjectType::User => AiotActorRef::iam_user(principal.user_id()),
