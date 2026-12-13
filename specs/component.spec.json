@@ -138,6 +138,11 @@
       "file": "MEDIA_RESOURCE_SPEC.md",
       "path": "../sdkwork-specs/MEDIA_RESOURCE_SPEC.md",
       "purpose": "Cross-domain MediaResource representation and Drive source mapping."
+    },
+    {
+      "file": "CERTIFICATE_SPEC.md",
+      "path": "../sdkwork-specs/CERTIFICATE_SPEC.md",
+      "purpose": "Certificate inventory, wildcard coverage key, issuance, renewal, and TLS serving rules."
     }
   ],
   "contracts": {
