@@ -41,6 +41,12 @@ packages:
   - "../sdkwork-agents/sdks/sdkwork-agents-app-sdk/sdkwork-agents-app-sdk-typescript"
   - "../sdkwork-voice/sdks/sdkwork-voice-app-sdk/sdkwork-voice-app-sdk-typescript"
   - "../sdkwork-ui/sdkwork-ui-mobile-react"
+  - "../sdkwork-account/apps/sdkwork-account-pc/packages/sdkwork-account-pc-core"
+  - "../sdkwork-account/apps/sdkwork-account-common/packages/sdkwork-account-service"
+  - "../sdkwork-account/sdks/sdkwork-account-app-sdk/sdkwork-account-app-sdk-typescript"
+  - "../sdkwork-account/sdks/sdkwork-account-backend-sdk/sdkwork-account-backend-sdk-typescript"
+  - "../sdkwork-account/apps/sdkwork-account-common/packages/sdkwork-account-contracts"
+  - "../sdkwork-account/apps/sdkwork-account-common/packages/sdkwork-account-sdk-ports"
 
 catalog:
   "@tailwindcss/vite": ^4.3.3
@@ -154,3 +160,6 @@ catalog:
 
 allowBuilds:
   esbuild: true
+overrides:
+  react: 19.3.1
+  react-dom: 19.3.1
