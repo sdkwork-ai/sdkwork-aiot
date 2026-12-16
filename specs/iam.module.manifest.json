@@ -15,7 +15,8 @@
         "action": "read",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_products"
       },
       {
         "code": "iot.products.write",
@@ -24,7 +25,8 @@
         "action": "write",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_products"
       },
       {
         "code": "iot.profiles.read",
@@ -33,7 +35,8 @@
         "action": "read",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_profiles"
       },
       {
         "code": "iot.profiles.write",
@@ -42,7 +45,8 @@
         "action": "write",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_profiles"
       },
       {
         "code": "iot.devices.read",
@@ -51,7 +55,8 @@
         "action": "read",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_devices"
       },
       {
         "code": "iot.devices.write",
@@ -60,7 +65,8 @@
         "action": "write",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_devices"
       },
       {
         "code": "iot.devices.bind",
@@ -69,7 +75,8 @@
         "action": "bind",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_devices"
       },
       {
         "code": "iot.devices.delete",
@@ -78,7 +85,8 @@
         "action": "delete",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_devices"
       },
       {
         "code": "iot.sessions.read",
@@ -87,7 +95,8 @@
         "action": "read",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_sessions"
       },
       {
         "code": "iot.sessions.disconnect",
@@ -96,7 +105,8 @@
         "action": "disconnect",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_sessions"
       },
       {
         "code": "iot.commands.read",
@@ -105,7 +115,8 @@
         "action": "read",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_commands"
       },
       {
         "code": "iot.commands.execute",
@@ -114,7 +125,8 @@
         "action": "execute",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_commands"
       },
       {
         "code": "iot.commands.cancel",
@@ -123,7 +135,8 @@
         "action": "cancel",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_commands"
       },
       {
         "code": "iot.twins.read",
@@ -132,7 +145,8 @@
         "action": "read",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_twins"
       },
       {
         "code": "iot.twins.write",
@@ -141,7 +155,8 @@
         "action": "write",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_twins"
       },
       {
         "code": "iot.telemetry.read",
@@ -150,7 +165,8 @@
         "action": "read",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_telemetry"
       },
       {
         "code": "iot.firmware.read",
@@ -159,7 +175,8 @@
         "action": "read",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_firmware"
       },
       {
         "code": "iot.firmware.write",
@@ -168,7 +185,8 @@
         "action": "write",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_firmware"
       },
       {
         "code": "iot.firmware.rollout",
@@ -177,7 +195,8 @@
         "action": "rollout",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_firmware"
       },
       {
         "code": "iot.protocolAdapters.read",
@@ -186,7 +205,8 @@
         "action": "read",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_protocol_adapters"
       },
       {
         "code": "iot.protocolAdapters.write",
@@ -195,7 +215,8 @@
         "action": "write",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_protocol_adapters"
       },
       {
         "code": "iot.runtime.read",
@@ -204,7 +225,8 @@
         "action": "read",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_runtime"
       },
       {
         "code": "iot.deviceSettings.read",
@@ -213,7 +235,8 @@
         "action": "read",
         "status": "active",
         "since": "1.1.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_device_settings"
       },
       {
         "code": "iot.deviceSettings.write",
@@ -222,12 +245,114 @@
         "action": "write",
         "status": "active",
         "since": "1.1.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "iot.iot_device_settings"
       }
     ],
     "openapiAuthorities": [
       "apis/app-api/iot/sdkwork-aiot-app-api.openapi.json",
       "apis/backend-api/iot/sdkwork-aiot-backend-api.openapi.json"
+    ],
+    "groups": [
+      {
+        "code": "iot.iot_commands",
+        "name": "Commands",
+        "description": "Permission bundle owned by iot for commands",
+        "kind": "feature",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementGroup": null
+      },
+      {
+        "code": "iot.iot_device_settings",
+        "name": "DeviceSettings",
+        "description": "Permission bundle owned by iot for deviceSettings",
+        "kind": "feature",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementGroup": null
+      },
+      {
+        "code": "iot.iot_devices",
+        "name": "Devices",
+        "description": "Permission bundle owned by iot for devices",
+        "kind": "feature",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementGroup": null
+      },
+      {
+        "code": "iot.iot_firmware",
+        "name": "Firmware",
+        "description": "Permission bundle owned by iot for firmware",
+        "kind": "feature",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementGroup": null
+      },
+      {
+        "code": "iot.iot_products",
+        "name": "Products",
+        "description": "Permission bundle owned by iot for products",
+        "kind": "feature",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementGroup": null
+      },
+      {
+        "code": "iot.iot_profiles",
+        "name": "Profiles",
+        "description": "Permission bundle owned by iot for profiles",
+        "kind": "feature",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementGroup": null
+      },
+      {
+        "code": "iot.iot_protocol_adapters",
+        "name": "ProtocolAdapters",
+        "description": "Permission bundle owned by iot for protocolAdapters",
+        "kind": "feature",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementGroup": null
+      },
+      {
+        "code": "iot.iot_runtime",
+        "name": "Runtime",
+        "description": "Permission bundle owned by iot for runtime",
+        "kind": "feature",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementGroup": null
+      },
+      {
+        "code": "iot.iot_sessions",
+        "name": "Sessions",
+        "description": "Permission bundle owned by iot for sessions",
+        "kind": "feature",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementGroup": null
+      },
+      {
+        "code": "iot.iot_telemetry",
+        "name": "Telemetry",
+        "description": "Permission bundle owned by iot for telemetry",
+        "kind": "feature",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementGroup": null
+      },
+      {
+        "code": "iot.iot_twins",
+        "name": "Twins",
+        "description": "Permission bundle owned by iot for twins",
+        "kind": "feature",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementGroup": null
+      }
     ]
   },
   "roles": {
